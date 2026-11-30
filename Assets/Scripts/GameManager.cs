@@ -3,7 +3,6 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
-using UnityEngine.XR.Interaction.Toolkit.Interactors;
 using UnityEngine.XR.Interaction.Toolkit.UI;
 
 public class GameManager : MonoBehaviour
@@ -126,18 +125,20 @@ public class GameManager : MonoBehaviour
     private readonly List<WaterRecord> waterHistory = new();
 
     private float lastActionTime = 0f;
-    [Header("Menu Following Right Ray")]
-    public float rayMenuDistance = 1.2f;
-    public Vector3 rayMenuScale = new Vector3(0.0012f, 0.0012f, 0.0012f);
-    [Range(0.2f, 0.49f)] public float rayMenuDeadZone = 0.48f;
-    public float rayMenuFollowSpeed = 8f;
-    private Transform menuRayOrigin;
+    [Header("Menu on Left Controller")]
+    [Tooltip("Необязательно: левый контроллер. Если не задан, будет найден в сцене.")]
+    public Transform leftMenuAnchor;
+    public Vector3 wristMenuOffset = new Vector3(0f, 0.18f, 0.08f);
+    public Vector3 wristMenuEulerAngles = new Vector3(-55f, 0f, 0f);
+    public Vector3 wristMenuScale = new Vector3(0.00055f, 0.00055f, 0.00055f);
     [Header("Menu Fallback")]
     public float uiDistance = 1.8f;
     public Vector3 uiScale = new Vector3(0.004f, 0.004f, 0.004f);
 
     private LineRenderer laserLine;
     private Transform rightController;
+    private Transform cachedLeftMenuAnchor;
+    private float leftMenuSearchTime = -1f;
 
     [Header("Brush Hint")]
     public bool showBrushHint = true;
@@ -474,7 +475,6 @@ public class GameManager : MonoBehaviour
         if (uiActive)
         {
             CompleteActiveActions();
-            menuRayOrigin = null;
             UpdateMenuAnchor();
             uiRoot.SetActive(true);
         }
@@ -483,48 +483,32 @@ public class GameManager : MonoBehaviour
 
     void UpdateMenuAnchor()
     {
-        Transform controller = GetRightController();
+        Transform controller = FindLeftMenuAnchor();
         Camera camera = Camera.main;
-        if (!controller)
-        {
-            menuRayOrigin = null;
-            Transform fallback = camera ? camera.transform : null;
-            if (uiRoot.transform.parent != fallback) uiRoot.transform.SetParent(fallback, false);
-            uiRoot.transform.localPosition = camera ? new Vector3(0, 0, uiDistance) : new Vector3(0, 2, 1.5f);
-            uiRoot.transform.localRotation = camera ? Quaternion.identity : Quaternion.Euler(0, 180, 0);
-            uiRoot.transform.localScale = uiScale;
-            return;
-        }
+        Transform parent = controller ? controller : (camera ? camera.transform : null);
+        if (uiRoot.transform.parent != parent) uiRoot.transform.SetParent(parent, false);
+        Vector3 position = controller ? wristMenuOffset : (camera ? new Vector3(0, 0, uiDistance) : new Vector3(0, 2, 1.5f));
+        Quaternion rotation = controller ? Quaternion.Euler(wristMenuEulerAngles) : (camera ? Quaternion.identity : Quaternion.Euler(0, 180, 0));
+        Vector3 scale = controller ? wristMenuScale : uiScale;
+        if (uiRoot.transform.localPosition != position) uiRoot.transform.localPosition = position;
+        if (uiRoot.transform.localRotation != rotation) uiRoot.transform.localRotation = rotation;
+        if (uiRoot.transform.localScale != scale) uiRoot.transform.localScale = scale;
+    }
 
-        XRRayInteractor interactor = controller.GetComponentInChildren<XRRayInteractor>();
-        Transform origin = interactor && interactor.rayOriginTransform ? interactor.rayOriginTransform : controller;
-        Ray ray = new Ray(origin.position, origin.forward);
-        if (uiRoot.transform.parent) uiRoot.transform.SetParent(null, true);
-        uiRoot.transform.localScale = rayMenuScale;
-        if (menuRayOrigin != origin)
+    Transform FindLeftMenuAnchor()
+    {
+        if (leftMenuAnchor && leftMenuAnchor.gameObject.activeInHierarchy) return leftMenuAnchor;
+        if (cachedLeftMenuAnchor && cachedLeftMenuAnchor.gameObject.activeInHierarchy) return cachedLeftMenuAnchor;
+        cachedLeftMenuAnchor = null;
+        if (Time.unscaledTime - leftMenuSearchTime < 1f) return null;
+        leftMenuSearchTime = Time.unscaledTime;
+        string[] names = { "Left Controller", "LeftController", "Left Hand Controller", "LeftHand Controller" };
+        foreach (string name in names)
         {
-            menuRayOrigin = origin;
-            uiRoot.transform.SetPositionAndRotation(ray.GetPoint(Mathf.Max(0.1f, rayMenuDistance)), Quaternion.LookRotation(ray.direction, origin.up));
-            return;
+            GameObject found = GameObject.Find(name);
+            if (found) return cachedLeftMenuAnchor = found.transform;
         }
-
-        Plane plane = new Plane(uiRoot.transform.forward, uiRoot.transform.position);
-        float distance;
-        float smoothing = 1f - Mathf.Exp(-Mathf.Max(0f, rayMenuFollowSpeed) * Time.unscaledDeltaTime);
-        if (!plane.Raycast(ray, out distance) || distance > Mathf.Max(0.1f, rayMenuDistance) * 4f)
-        {
-            uiRoot.transform.position = Vector3.Lerp(uiRoot.transform.position, ray.GetPoint(Mathf.Max(0.1f, rayMenuDistance)), smoothing);
-            uiRoot.transform.rotation = Quaternion.Slerp(uiRoot.transform.rotation, Quaternion.LookRotation(ray.direction, origin.up), smoothing);
-            return;
-        }
-
-        Vector3 localHit = uiRoot.transform.InverseTransformPoint(ray.GetPoint(distance));
-        Rect rect = uiRoot.GetComponent<RectTransform>().rect;
-        float margin = Mathf.Clamp(rayMenuDeadZone, 0.2f, 0.49f);
-        Vector3 excess = new Vector3(localHit.x - Mathf.Clamp(localHit.x, -rect.width * margin, rect.width * margin),
-            localHit.y - Mathf.Clamp(localHit.y, -rect.height * margin, rect.height * margin), 0f);
-        if (excess.sqrMagnitude > 0.0001f)
-            uiRoot.transform.position += uiRoot.transform.TransformVector(excess) * smoothing;
+        return null;
     }
 
     void ExecuteAction(Transform ctrl)
