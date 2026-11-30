@@ -125,10 +125,15 @@ public class GameManager : MonoBehaviour
     private readonly List<WaterRecord> waterHistory = new();
 
     private float lastActionTime = 0f;
+    [Header("Menu on Left Controller")]
+    [Tooltip("Необязательно: левый контроллер. Если не задан, будет найден в сцене.")]
+    public Transform leftController;
+    public Vector3 wristMenuOffset = new Vector3(0f, 0.12f, 0.08f);
+    public Vector3 wristMenuEulerAngles = new Vector3(-55f, 0f, 0f);
+    public Vector3 wristMenuScale = new Vector3(0.0007f, 0.0007f, 0.0007f);
+    [Header("Menu Fallback")]
     public float uiDistance = 1.8f;
     public Vector3 uiScale = new Vector3(0.004f, 0.004f, 0.004f);
-    private float lastUIDistance;
-    private Vector3 lastUIScale;
 
     private LineRenderer laserLine;
     private Transform rightController;
@@ -168,8 +173,6 @@ public class GameManager : MonoBehaviour
         if (!placementPrefab) placementPrefab = defaultPlacementPrefab = CreateDefaultPlacementPrefab();
         CreateUI();
         if (uiRoot != null) uiRoot.SetActive(false);
-        lastUIDistance = uiDistance;
-        lastUIScale = uiScale;
         CreateLaser();
         CreateBrushHint();
     }
@@ -299,12 +302,14 @@ public class GameManager : MonoBehaviour
     }
 
     private Transform cachedLeftController;
-    private float leftControllerSearchTime;
+    private float leftControllerSearchTime = -1f;
     Transform FindLeftController()
     {
-        if (cachedLeftController != null) return cachedLeftController;
-        if (Time.time - leftControllerSearchTime < 1f) return null;
-        leftControllerSearchTime = Time.time;
+        if (leftController && leftController.gameObject.activeInHierarchy) return leftController;
+        if (cachedLeftController && cachedLeftController.gameObject.activeInHierarchy) return cachedLeftController;
+        cachedLeftController = null;
+        if (Time.unscaledTime - leftControllerSearchTime < 1f) return null;
+        leftControllerSearchTime = Time.unscaledTime;
         string[] candidates = new string[] { "Left Controller", "LeftController", "Left Hand Controller", "LeftHand Controller" };
         foreach (string name in candidates)
         {
@@ -369,16 +374,7 @@ public class GameManager : MonoBehaviour
 
         if (!grip) CompleteActiveActions();
 
-        if (uiActive && uiRoot != null)
-        {
-            if (uiDistance != lastUIDistance || uiScale != lastUIScale)
-            {
-                uiRoot.transform.localPosition = new Vector3(0, 0, uiDistance);
-                uiRoot.transform.localScale = uiScale;
-                lastUIDistance = uiDistance;
-                lastUIScale = uiScale;
-            }
-        }
+        if (uiActive && uiRoot != null) UpdateMenuAnchor();
 
         if (undoAction.action != null && undoAction.action.WasPressedThisFrame()) actionHistory.Undo();
         if (redoAction.action != null && redoAction.action.WasPressedThisFrame()) actionHistory.Redo();
@@ -503,12 +499,25 @@ public class GameManager : MonoBehaviour
         if (uiActive)
         {
             CompleteActiveActions();
-            Camera cam = Camera.main;
-            if (cam) { uiRoot.transform.SetParent(cam.transform, false); uiRoot.transform.localPosition = new Vector3(0, 0, uiDistance); uiRoot.transform.localRotation = Quaternion.identity; uiRoot.transform.localScale = uiScale; }
-            else { uiRoot.transform.SetParent(null); uiRoot.transform.position = new Vector3(0, 2, 1.5f); uiRoot.transform.LookAt(Vector3.zero); }
+            UpdateMenuAnchor();
             uiRoot.SetActive(true);
         }
         else { uiRoot.SetActive(false); uiRoot.transform.SetParent(null); }
+    }
+
+    void UpdateMenuAnchor()
+    {
+        Transform controller = FindLeftController();
+        Camera camera = Camera.main;
+        Transform parent = controller ? controller : (camera ? camera.transform : null);
+        if (uiRoot.transform.parent != parent) uiRoot.transform.SetParent(parent, false);
+
+        Vector3 position = controller ? wristMenuOffset : (camera ? new Vector3(0, 0, uiDistance) : new Vector3(0, 2, 1.5f));
+        Quaternion rotation = controller ? Quaternion.Euler(wristMenuEulerAngles) : (camera ? Quaternion.identity : Quaternion.Euler(0, 180, 0));
+        Vector3 scale = controller ? wristMenuScale : uiScale;
+        if (uiRoot.transform.localPosition != position) uiRoot.transform.localPosition = position;
+        if (uiRoot.transform.localRotation != rotation) uiRoot.transform.localRotation = rotation;
+        if (uiRoot.transform.localScale != scale) uiRoot.transform.localScale = scale;
     }
 
     void ExecuteAction(Transform ctrl)
