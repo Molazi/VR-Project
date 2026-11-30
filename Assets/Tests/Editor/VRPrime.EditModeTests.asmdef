@@ -1,0 +1,6 @@
+{
+  "name": "VRPrime.EditModeTests",
+  "includePlatforms": ["Editor"],
+  "optionalUnityReferences": ["TestAssemblies"],
+  "autoReferenced": false
+}
