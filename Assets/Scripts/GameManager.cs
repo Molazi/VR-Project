@@ -125,13 +125,20 @@ public class GameManager : MonoBehaviour
     private readonly List<WaterRecord> waterHistory = new();
 
     private float lastActionTime = 0f;
+    [Header("Menu on Left Controller")]
+    [Tooltip("Необязательно: левый контроллер. Если не задан, будет найден в сцене.")]
+    public Transform leftMenuAnchor;
+    public Vector3 wristMenuOffset = new Vector3(0f, 0.18f, 0.08f);
+    public Vector3 wristMenuEulerAngles = new Vector3(-55f, 0f, 0f);
+    public Vector3 wristMenuScale = new Vector3(0.00055f, 0.00055f, 0.00055f);
+    [Header("Menu Fallback")]
     public float uiDistance = 1.8f;
     public Vector3 uiScale = new Vector3(0.004f, 0.004f, 0.004f);
-    private float lastUIDistance;
-    private Vector3 lastUIScale;
 
     private LineRenderer laserLine;
     private Transform rightController;
+    private Transform cachedLeftMenuAnchor;
+    private float leftMenuSearchTime = -1f;
 
     [Header("Brush Hint")]
     public bool showBrushHint = true;
@@ -168,8 +175,6 @@ public class GameManager : MonoBehaviour
         if (!placementPrefab) placementPrefab = defaultPlacementPrefab = CreateDefaultPlacementPrefab();
         CreateUI();
         if (uiRoot != null) uiRoot.SetActive(false);
-        lastUIDistance = uiDistance;
-        lastUIScale = uiScale;
         CreateLaser();
         CreateBrushHint();
     }
@@ -257,12 +262,15 @@ public class GameManager : MonoBehaviour
                        !Mathf.Approximately(strength, lastHintStrength) || !Mathf.Approximately(paintStrength, lastHintPaint) ||
                        paintLayer != lastHintLayer;
 
-        Transform leftController = FindLeftController();
-        if (leftController != null)
+        Transform controller = GetRightController();
+        if (controller != null)
         {
-            brushHint.transform.SetParent(leftController, false);
+            brushHint.transform.SetParent(controller, false);
             brushHint.transform.localPosition = brushHintControllerOffset;
-            brushHint.transform.localRotation = Quaternion.identity;
+            Camera camera = Camera.main;
+            if (camera && (brushHint.transform.position - camera.transform.position).sqrMagnitude > 0.0001f)
+                brushHint.transform.rotation = Quaternion.LookRotation(brushHint.transform.position - camera.transform.position, camera.transform.up);
+            else brushHint.transform.localRotation = Quaternion.identity;
         }
         else if (Camera.main != null)
         {
@@ -296,33 +304,6 @@ public class GameManager : MonoBehaviour
         lastHintStrength = strength;
         lastHintPaint = paintStrength;
         lastHintLayer = paintLayer;
-    }
-
-    private Transform cachedLeftController;
-    private float leftControllerSearchTime;
-    Transform FindLeftController()
-    {
-        if (cachedLeftController != null) return cachedLeftController;
-        if (Time.time - leftControllerSearchTime < 1f) return null;
-        leftControllerSearchTime = Time.time;
-        string[] candidates = new string[] { "Left Controller", "LeftController", "Left Hand Controller", "LeftHand Controller" };
-        foreach (string name in candidates)
-        {
-            GameObject found = GameObject.Find(name);
-            if (found != null) { cachedLeftController = found.transform; return cachedLeftController; }
-        }
-        UnityEngine.XR.InputDevice leftHand = UnityEngine.XR.InputDevices.GetDeviceAtXRNode(UnityEngine.XR.XRNode.LeftHand);
-        if (leftHand.isValid)
-        {
-            GameObject rig = GameObject.Find("XR Origin") ?? GameObject.Find("XROrigin") ?? GameObject.Find("XR Rig");
-            if (rig != null)
-            {
-                Transform t = rig.transform.Find("Camera Offset/Left Controller");
-                if (t == null) t = rig.transform.Find("Camera Offset/LeftHand Controller");
-                if (t != null) cachedLeftController = t;
-            }
-        }
-        return cachedLeftController;
     }
 
     Vector3 GetBrushHintPosition(Vector3 brushCenter)
@@ -369,16 +350,7 @@ public class GameManager : MonoBehaviour
 
         if (!grip) CompleteActiveActions();
 
-        if (uiActive && uiRoot != null)
-        {
-            if (uiDistance != lastUIDistance || uiScale != lastUIScale)
-            {
-                uiRoot.transform.localPosition = new Vector3(0, 0, uiDistance);
-                uiRoot.transform.localScale = uiScale;
-                lastUIDistance = uiDistance;
-                lastUIScale = uiScale;
-            }
-        }
+        if (uiActive && uiRoot != null) UpdateMenuAnchor();
 
         if (undoAction.action != null && undoAction.action.WasPressedThisFrame()) actionHistory.Undo();
         if (redoAction.action != null && redoAction.action.WasPressedThisFrame()) actionHistory.Redo();
@@ -503,12 +475,40 @@ public class GameManager : MonoBehaviour
         if (uiActive)
         {
             CompleteActiveActions();
-            Camera cam = Camera.main;
-            if (cam) { uiRoot.transform.SetParent(cam.transform, false); uiRoot.transform.localPosition = new Vector3(0, 0, uiDistance); uiRoot.transform.localRotation = Quaternion.identity; uiRoot.transform.localScale = uiScale; }
-            else { uiRoot.transform.SetParent(null); uiRoot.transform.position = new Vector3(0, 2, 1.5f); uiRoot.transform.LookAt(Vector3.zero); }
+            UpdateMenuAnchor();
             uiRoot.SetActive(true);
         }
         else { uiRoot.SetActive(false); uiRoot.transform.SetParent(null); }
+    }
+
+    void UpdateMenuAnchor()
+    {
+        Transform controller = FindLeftMenuAnchor();
+        Camera camera = Camera.main;
+        Transform parent = controller ? controller : (camera ? camera.transform : null);
+        if (uiRoot.transform.parent != parent) uiRoot.transform.SetParent(parent, false);
+        Vector3 position = controller ? wristMenuOffset : (camera ? new Vector3(0, 0, uiDistance) : new Vector3(0, 2, 1.5f));
+        Quaternion rotation = controller ? Quaternion.Euler(wristMenuEulerAngles) : (camera ? Quaternion.identity : Quaternion.Euler(0, 180, 0));
+        Vector3 scale = controller ? wristMenuScale : uiScale;
+        if (uiRoot.transform.localPosition != position) uiRoot.transform.localPosition = position;
+        if (uiRoot.transform.localRotation != rotation) uiRoot.transform.localRotation = rotation;
+        if (uiRoot.transform.localScale != scale) uiRoot.transform.localScale = scale;
+    }
+
+    Transform FindLeftMenuAnchor()
+    {
+        if (leftMenuAnchor && leftMenuAnchor.gameObject.activeInHierarchy) return leftMenuAnchor;
+        if (cachedLeftMenuAnchor && cachedLeftMenuAnchor.gameObject.activeInHierarchy) return cachedLeftMenuAnchor;
+        cachedLeftMenuAnchor = null;
+        if (Time.unscaledTime - leftMenuSearchTime < 1f) return null;
+        leftMenuSearchTime = Time.unscaledTime;
+        string[] names = { "Left Controller", "LeftController", "Left Hand Controller", "LeftHand Controller" };
+        foreach (string name in names)
+        {
+            GameObject found = GameObject.Find(name);
+            if (found) return cachedLeftMenuAnchor = found.transform;
+        }
+        return null;
     }
 
     void ExecuteAction(Transform ctrl)
