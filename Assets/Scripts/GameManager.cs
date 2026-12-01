@@ -199,7 +199,11 @@ public class GameManager : MonoBehaviour
     {
         if (currentTerrainData == null || originalHeights == null) return;
         currentTerrainData.SetHeights(0, 0, originalHeights);
-        if (originalAlphamaps != null) currentTerrainData.SetAlphamaps(0, 0, originalAlphamaps);
+        if (originalAlphamaps != null &&
+            originalAlphamaps.GetLength(2) == currentTerrainData.alphamapLayers)
+        {
+            currentTerrainData.SetAlphamaps(0, 0, originalAlphamaps);
+        }
         currentTerrainData.SyncHeightmap();
     }
 
