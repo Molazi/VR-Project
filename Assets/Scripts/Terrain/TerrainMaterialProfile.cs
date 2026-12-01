@@ -47,7 +47,6 @@ public class TerrainMaterialProfile
         // ИСПРАВЛЕНИЕ: Не затираем normal map пустотой, если её нет
         if (normalMapTexture) layer.normalMapTexture = normalMapTexture;
 
-        layer.tileSize = tileSize;
         layer.tileOffset = tileOffset;
         layer.smoothness = smoothness;
         layer.metallic = metallic;
