@@ -128,9 +128,9 @@ public class GameManager : MonoBehaviour
     [Header("Menu on Left Controller")]
     [Tooltip("Необязательно: левый контроллер. Если не задан, будет найден в сцене.")]
     public Transform leftMenuAnchor;
-    public Vector3 wristMenuOffset = new Vector3(0f, 0.18f, 0.08f);
-    public Vector3 wristMenuEulerAngles = new Vector3(-55f, 0f, 0f);
-    public Vector3 wristMenuScale = new Vector3(0.00055f, 0.00055f, 0.00055f);
+    public Vector3 wristMenuOffset = new Vector3(0f, 0.22f, 0.12f);
+    public Vector3 wristMenuEulerAngles = new Vector3(-25f, 0f, 0f);
+    public Vector3 wristMenuScale = new Vector3(0.0012f, 0.0012f, 0.0012f);
 
     [Header("Menu Fallback")]
     public float uiDistance = 1.8f;

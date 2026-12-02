@@ -37,7 +37,7 @@ public class WaterSystem : MonoBehaviour
     public int maxBodies = 30;
     public float totalVolumeBudget = 3000f;
     public float maxBodyRadiusMeters = 45f;
-    public float pourAttachRadiusMeters = 5f;
+    public float pourAttachRadiusMeters = 2f;
 
     [Header("Динамика")]
     public float simulationInterval = 0.05f;
