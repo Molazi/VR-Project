@@ -1150,7 +1150,7 @@ Transform:
   m_GameObject: {fileID: 1152176185}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 54.14, y: 104.2857, z: 87.97}
+  m_LocalPosition: {x: 54.14, y: 104.2857, z: 133.8}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -1616,6 +1616,10 @@ MonoBehaviour:
   rockLayerIndex: 2
   rockHeight: 5
   soilHeight: 50
+  leftMenuAnchor: {fileID: 0}
+  wristMenuOffset: {x: 0, y: 0.18, z: 0.08}
+  wristMenuEulerAngles: {x: -55, y: 0, z: 0}
+  wristMenuScale: {x: 0.00055, y: 0.00055, z: 0.00055}
   uiDistance: 2.1
   uiScale: {x: 0.0025, y: 0.0025, z: 0.0025}
   showBrushHint: 1
