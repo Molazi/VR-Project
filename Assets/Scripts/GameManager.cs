@@ -10,7 +10,7 @@ public class GameManager : MonoBehaviour
     // ========== Water ==========
     [Header("Water")]
     public Material waterMaterial;
-    public float waterPourRate = 9f; // м³/с при удержании Grip
+    public float waterPourRate = 14f; // м³/с при удержании Grip
     private WaterSystem waterSystem;
     private float nextWaterParticleTime;
 
@@ -927,7 +927,7 @@ public class GameManager : MonoBehaviour
 
         waterRateText = MakeText("WaterRate", "Скорость", new Vector2(48, 112), new Vector2(200, 36), 27);
         waterRateValueText = MakeText("WaterRateValue", "", new Vector2(400, 116), new Vector2(110, 30), 21);
-        waterRateSlider = MakeSlider("WaterRateSlider", new Vector2(48, 160), new Vector2(448, 28), 0.5f, 40f, waterPourRate);
+        waterRateSlider = MakeSlider("WaterRateSlider", new Vector2(48, 160), new Vector2(448, 28), 1f, 80f, waterPourRate);
         waterRateSlider.onValueChanged.AddListener(v => waterPourRate = v);
 
         removeLastWaterButton = MakeButton("RemoveLastWater", "Отменить последнюю воду", new Vector2(48, 215), new Vector2(456, 62));

@@ -1614,7 +1614,7 @@ MonoBehaviour:
   rockHeight: 5
   soilHeight: 50
   leftMenuAnchor: {fileID: 0}
-  wristMenuOffset: {x: 0, y: 0.23, z: 0.2}
+  wristMenuOffset: {x: 0.2, y: 0.23, z: 0.22}
   wristMenuEulerAngles: {x: 5, y: 0, z: 0}
   wristMenuScale: {x: 0.001, y: 0.001, z: 0.001}
   uiDistance: 2.1
