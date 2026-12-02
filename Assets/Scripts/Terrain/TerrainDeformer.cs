@@ -172,6 +172,71 @@ public static class TerrainDeformer
         data.SyncHeightmap();
     }
 
+    /// Не понижает уже существующую долю и не накапливает сверх потолка.
+    /// Возвращает затронутый_rect альфамап (для шейпера) или default.
+    
+   
+    public static RectInt BlendLayerCapped(
+        Terrain terrain, Vector3 worldPos, float radiusMeters,
+        int layerIndex, float maxWeight, float blend)
+    {
+        if (terrain == null) return default;
+        TerrainData data = terrain.terrainData;
+        if (layerIndex < 0 || layerIndex >= data.alphamapLayers) return default;
+
+        Vector3 localPos = worldPos - terrain.transform.position;
+        int w = data.alphamapWidth, h = data.alphamapHeight;
+        int cx = Mathf.RoundToInt(localPos.x / data.size.x * (w - 1));
+        int cy = Mathf.RoundToInt(localPos.z / data.size.z * (h - 1));
+        int radius = Mathf.Clamp(Mathf.CeilToInt(radiusMeters / data.size.x * w), 1, Mathf.Max(1, w / 2));
+        int x0 = Mathf.Max(0, cx - radius), x1 = Mathf.Min(w - 1, cx + radius);
+        int y0 = Mathf.Max(0, cy - radius), y1 = Mathf.Min(h - 1, cy + radius);
+        int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+        if (bw <= 0 || bh <= 0) return default;
+
+        float cap = Mathf.Clamp01(maxWeight);
+        float k = Mathf.Clamp01(blend);
+        int layers = data.alphamapLayers;
+        float[,,] a = data.GetAlphamaps(x0, y0, bw, bh);
+        bool changed = false;
+
+        for (int y = 0; y < bh; y++)
+        {
+            for (int x = 0; x < bw; x++)
+            {
+                float dist = Vector2.Distance(new Vector2(x0 + x, y0 + y), new Vector2(cx, cy));
+                if (dist > radius) continue;
+                float influence = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(1f - dist / radius));
+                float target = influence * cap;
+                float cur = a[y, x, layerIndex];
+                if (target <= cur + 1e-4f) continue; // уже больше — не трогаем
+
+                float newSoil = Mathf.Lerp(cur, target, k);
+                float sumOthers = 0f;
+                for (int l = 0; l < layers; l++) if (l != layerIndex) sumOthers += a[y, x, l];
+
+                a[y, x, layerIndex] = newSoil;
+                float rest = Mathf.Max(0f, 1f - newSoil);
+                if (sumOthers > 1e-5f)
+                {
+                    float scale = rest / sumOthers;
+                    for (int l = 0; l < layers; l++) if (l != layerIndex) a[y, x, l] *= scale;
+                }
+                else
+                {
+                    for (int l = 0; l < layers; l++) if (l != layerIndex) a[y, x, l] = 0f;
+                    a[y, x, layerIndex] = 1f;
+                }
+                changed = true;
+            }
+        }
+
+        if (!changed) return default;
+        data.SetAlphamaps(x0, y0, a);
+        return new RectInt(x0, y0, bw, bh);
+    }
+
+
     public static void PaintTexture(
         Terrain terrain,
         Vector3 worldPos,
@@ -197,11 +262,8 @@ public static class TerrainDeformer
         int cx = Mathf.RoundToInt(normX * (w - 1));
         int cy = Mathf.RoundToInt(normZ * (h - 1));
 
-        int radius = Mathf.Clamp(
-            Mathf.CeilToInt(brushSize / data.size.x * w),
-            1,
-            50
-        );
+        int radius = Mathf.Clamp(Mathf.CeilToInt(brushSize / data.size.x * w), 1, Mathf.Max(1, w / 2));
+        
 
         int x0 = Mathf.Max(0, cx - radius);
         int x1 = Mathf.Min(w - 1, cx + radius);
