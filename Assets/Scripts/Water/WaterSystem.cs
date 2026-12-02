@@ -4,16 +4,22 @@ using UnityEngine;
 public class WaterBody
 {
     public float volume;
-    public Vector2Int seed;      // глобальный узел heightmap
+    public Vector2Int seed;
     public RectInt bounds;
     public int W, H;
-    public float[] heights;      // мировые метры, локальный индекс z*W+x
+    public float[] heights;
     public byte[] visit, wet, meshWet;
     public int[] queue;
+    public float[] bottleneck;
+    public int[] parent;
     public List<int> wetList = new();
     public float targetLevel, displayLevel, builtLevel = float.NegativeInfinity;
+    public float spillLevel = float.PositiveInfinity;
+    public float capVolume = float.PositiveInfinity;
+    public bool spillIsSaddle;
+    public bool spillDirty = true;
     public bool dirty, terrainChanged, meshDirty = true, asleep, hasWet;
-    public bool solved;          // уровень хотя бы раз посчитан — до этого не рендерим
+    public bool solved;
     public float lastRebuildTime = -1f;
     public GameObject go; public MeshFilter mf; public MeshRenderer mr; public Mesh mesh;
     public List<Vector3> verts = new(4096), normals = new(4096);
@@ -37,7 +43,7 @@ public class WaterSystem : MonoBehaviour
     public int maxBodies = 30;
     public float totalVolumeBudget = 3000f;
     public float maxBodyRadiusMeters = 45f;
-    public float pourAttachRadiusMeters = 2f;
+    public float pourAttachRadiusMeters = 5f;
 
     [Header("Динамика")]
     public float simulationInterval = 0.05f;
@@ -46,12 +52,14 @@ public class WaterSystem : MonoBehaviour
     public int maxMeshRebuildsPerFrame = 3;
 
     const float LevelEps = 0.0015f;
+    const float CapEps = 0.015f;   // вода стоит на 1.5 см ниже точки перелива
     const int InitialRadiusNodes = 24;
     const int BoundsMargin = 8;
 
     Terrain terrain; TerrainData data; Material material; ActionHistory history;
     int res; float stepX, stepZ, cellArea; Vector3 tPos;
     readonly List<WaterBody> bodies = new();
+    readonly IdxHeap spillHeap = new();
     float nextSimTime;
     WaterBody lastTouched;
     bool sessionActive; WaterSnapshot sessionBefore;
@@ -81,19 +89,41 @@ public class WaterSystem : MonoBehaviour
         if (terrain == null || volume <= 0f) return false;
         if (TotalVolume + volume > totalVolumeBudget) return false;
         Vector2Int node = WorldToNode(worldPos);
+
         WaterBody b = FindBodyAt(node);
-        // Курсор ушёл на берег — льём в ближайшую лужу, а не плодим новые
+        bool fromWet = b != null;
         if (b == null) b = FindNearestBody(node, pourAttachRadiusMeters);
+
+        // Лужа полна: лить в неё нельзя. Если курсор был на сухой земле
+        // (соседняя яма) — создаём отдельное тело вместо отказа.
+        if (b != null && IsFull(b))
+        {
+            if (fromWet) return false;
+            b = null;
+        }
         if (b == null)
         {
             if (bodies.Count >= maxBodies) return false;
             b = CreateBody(node, InitialRadiusNodes);
         }
+        if (IsFull(b)) return false;
+
+        if (b.spillIsSaddle && b.capVolume < float.PositiveInfinity)
+        {
+            volume = Mathf.Min(volume, Mathf.Max(0f, b.capVolume - b.volume));
+        }
+        if (volume <= 0f) return false;
+
         b.volume += volume;
         b.dirty = true; b.asleep = false;
         lastTouched = b;
         return true;
     }
+
+    bool IsFull(WaterBody b) =>
+        b.solved && b.spillIsSaddle &&
+        b.capVolume < float.PositiveInfinity &&
+        b.volume >= b.capVolume - 1e-3f;
 
     public void NotifyTerrainChanged(RectInt r)
     {
@@ -105,6 +135,7 @@ public class WaterSystem : MonoBehaviour
                 b.bounds.yMax < r.y || r.yMax < b.bounds.y) continue;
             RefreshHeights(b, r);
             b.dirty = true; b.terrainChanged = true; b.asleep = false;
+            b.spillDirty = true;
         }
     }
 
@@ -194,8 +225,6 @@ public class WaterSystem : MonoBehaviour
     {
         if (terrain == null) return;
 
-        // Новую лужу решаем СРАЗУ, не дожидаясь тика. Иначе первый кадр
-        // построит меш по высоте прицела — это и был прыжок к кромке.
         bool immediate = false;
         for (int i = 0; i < bodies.Count; i++)
             if (!bodies[i].solved) { immediate = true; break; }
@@ -212,8 +241,6 @@ public class WaterSystem : MonoBehaviour
         {
             WaterBody b = bodies[i];
             if (b.asleep) continue;
-
-            // Уровень ещё не посчитан — показывать нечего
             if (!b.solved) { b.go.SetActive(false); continue; }
 
             if (Mathf.Abs(b.displayLevel - b.targetLevel) > 0.0005f)
@@ -224,7 +251,6 @@ public class WaterSystem : MonoBehaviour
                 || b.builtLevel < b.displayLevel - 0.0001f
                 || Mathf.Abs(b.builtLevel - b.targetLevel) > 0.004f;
 
-            // Лужа, в которую льют сейчас, перестраивается чаще остальных
             float cooldown = b == lastTouched ? meshRebuildInterval * 0.35f : meshRebuildInterval;
             if (need && rebuilds < maxMeshRebuildsPerFrame &&
                 Time.time - b.lastRebuildTime >= cooldown)
@@ -238,7 +264,6 @@ public class WaterSystem : MonoBehaviour
 
             if (b.builtLevel > -1e30f)
             {
-                // Смещение ТОЛЬКО вниз — меш никогда не всплывает над рельефом
                 float offset = Mathf.Min(0f, b.displayLevel - b.builtLevel);
                 b.go.transform.localPosition = new Vector3(0f, offset, 0f);
                 b.go.SetActive(b.mesh.vertexCount > 0 || b.volume > 1e-4f);
@@ -274,7 +299,6 @@ public class WaterSystem : MonoBehaviour
         b.dirty = false; b.asleep = false;
         if (b.volume <= 1e-4f) { RemoveBody(b); return; }
 
-        // seed мог оказаться под насыпью — берём самую глубокую точку старой маски
         if (b.hasWet && b.wetList.Count > 0)
         {
             float best = float.PositiveInfinity; int bestIdx = b.wetList[0];
@@ -291,9 +315,11 @@ public class WaterSystem : MonoBehaviour
 
         for (int attempt = 0; attempt < 4; attempt++)
         {
-            // Прицел мог попасть на стенку или кромку: опускаем seed на дно,
-            // иначе функция объём->уровень разрывна и решатель упрётся в кромку.
             if (!b.hasWet) DescendSeed(b);
+            // Перелив пересчитывается не только по событиям, но и когда вода
+            // подошла к старому потолку: после перехода через перемычку
+            // бассейн стал больше, и старый потолок съел бы объём.
+            if (b.spillDirty || b.targetLevel >= b.spillLevel - 0.05f) ComputeSpill(b);
 
             float lo = HeightAt(b, b.seed);
             float maxH = lo;
@@ -301,11 +327,28 @@ public class WaterSystem : MonoBehaviour
                 if (b.heights[i] > maxH) maxH = b.heights[i];
             float hi = maxH + 0.01f;
             bool edge;
-            float vHi = EvalVolume(b, hi, false, out edge);
 
+            // Яма полна: уровень держим ниже перелива, ОБЪЁМ НЕ УНИЧТОЖАЕМ
+            if (b.spillIsSaddle && b.spillLevel < float.PositiveInfinity)
+            {
+                float capLevel = b.spillLevel - CapEps;
+                b.capVolume = EvalVolume(b, capLevel, false, out _);
+                if (b.volume >= b.capVolume)
+                {
+                    EvalVolume(b, capLevel, true, out _);
+                    FinishRecompute(b, capLevel);
+                    return;
+                }
+            }
+            else
+            {
+                b.capVolume = float.PositiveInfinity;
+            }
+
+            float vHi = EvalVolume(b, hi, false, out edge);
             if (vHi < b.volume)
             {
-                if (CanGrow(b)) { Grow(b); continue; }
+                if (CanGrow(b)) { Grow(b); b.spillDirty = true; continue; }
                 float lvl = hi + (b.volume - vHi) / (b.W * b.H * cellArea);
                 EvalVolume(b, lvl, true, out edge);
                 FinishRecompute(b, lvl);
@@ -320,9 +363,19 @@ public class WaterSystem : MonoBehaviour
             float level = hi;
             EvalVolume(b, level, true, out edge);
 
-            if (edge && CanGrow(b)) { Grow(b); continue; }
+            if (edge && !b.spillIsSaddle && CanGrow(b))
+            {
+                Grow(b); b.spillDirty = true; continue;
+            }
+            if (edge && !b.spillIsSaddle && !CanGrow(b))
+            {
+                float capLevel = Mathf.Min(level, b.spillLevel - CapEps);
+                b.capVolume = EvalVolume(b, capLevel, false, out _);
+                EvalVolume(b, capLevel, true, out _);
+                FinishRecompute(b, capLevel);
+                return;
+            }
 
-            // Поджимаем bounds к реальному размеру лужи
             if (b.wetList.Count > 0)
             {
                 int minx = int.MaxValue, maxx = int.MinValue, minz = int.MaxValue, maxz = int.MinValue;
@@ -338,6 +391,7 @@ public class WaterSystem : MonoBehaviour
                 if (needR * 2 + 1 < Mathf.Min(b.bounds.width, b.bounds.height) * 0.7f)
                 {
                     SetBounds(b, b.seed, needR);
+                    b.spillDirty = true;
                     EvalVolume(b, level, true, out edge);
                 }
             }
@@ -346,17 +400,77 @@ public class WaterSystem : MonoBehaviour
         }
     }
 
+    void ComputeSpill(WaterBody b)
+    {
+        b.spillDirty = false;
+        b.spillLevel = float.PositiveInfinity;
+        b.spillIsSaddle = false;
+        int W = b.W, H = b.H, n = W * H;
+        int seedIdx = b.LocalIndex(b.seed);
+        for (int i = 0; i < n; i++) { b.bottleneck[i] = float.PositiveInfinity; b.parent[i] = -1; }
+        System.Array.Clear(b.visit, 0, n);
+        spillHeap.Clear();
+        b.bottleneck[seedIdx] = b.heights[seedIdx];
+        spillHeap.Push(seedIdx, b.heights[seedIdx]);
+
+        int edgeIdx = -1; float S = 0f;
+        while (spillHeap.TryPop(out int idx, out float bot))
+        {
+            if (b.visit[idx] != 0) continue;
+            b.visit[idx] = 1;
+            int x = idx % W, z = idx / W;
+            if (x == 0 || x == W - 1 || z == 0 || z == H - 1) { edgeIdx = idx; S = bot; break; }
+            for (int d = 0; d < 4; d++)
+            {
+                int nx = x + (d == 0 ? 1 : d == 1 ? -1 : 0);
+                int nz = z + (d == 2 ? 1 : d == 3 ? -1 : 0);
+                if (nx < 0 || nx >= W || nz < 0 || nz >= H) continue;
+                int nidx = nz * W + nx;
+                if (b.visit[nidx] != 0) continue;
+                float nb = Mathf.Max(bot, b.heights[nidx]);
+                if (nb < b.bottleneck[nidx])
+                {
+                    b.bottleneck[nidx] = nb;
+                    b.parent[nidx] = idx;
+                    spillHeap.Push(nidx, nb);
+                }
+            }
+        }
+        if (edgeIdx < 0) return;
+
+        int maxNode = -1; float maxH = float.NegativeInfinity;
+        for (int cur = edgeIdx; cur != -1; cur = b.parent[cur])
+            if (b.heights[cur] > maxH) { maxH = b.heights[cur]; maxNode = cur; }
+        int mx = maxNode % W, mz = maxNode / W;
+        bool interior = mx != 0 && mx != W - 1 && mz != 0 && mz != H - 1;
+
+        // Самая низкая точка границы окна
+        float minEdge = float.PositiveInfinity;
+        for (int x = 0; x < W; x++)
+        {
+            if (b.heights[x] < minEdge) minEdge = b.heights[x];
+            if (b.heights[(H - 1) * W + x] < minEdge) minEdge = b.heights[(H - 1) * W + x];
+        }
+        for (int z = 0; z < H; z++)
+        {
+            if (b.heights[z * W] < minEdge) minEdge = b.heights[z * W];
+            if (b.heights[z * W + W - 1] < minEdge) minEdge = b.heights[z * W + W - 1];
+        }
+
+        b.spillLevel = S;
+        // Потолок действителен, только если окно целиком охватило кромку ямы
+        b.spillIsSaddle = interior && S < minEdge - 1e-4f;
+    }
+
     void FinishRecompute(WaterBody b, float level)
     {
         b.targetLevel = level;
         b.hasWet = b.wetList.Count > 0;
         b.meshDirty = true;
-        // Первый расчёт — ставим уровень сразу, без анимации с высоты прицела
         if (!b.solved) { b.displayLevel = level; b.solved = true; }
         MergePass(b);
     }
 
-    // Опускаем seed в самую глубокую точку связной области
     void DescendSeed(WaterBody b)
     {
         float maxH = float.NegativeInfinity;
@@ -374,7 +488,6 @@ public class WaterSystem : MonoBehaviour
         b.seed = new Vector2Int(b.bounds.x + bestIdx % b.W, b.bounds.y + bestIdx / b.W);
     }
 
-    // Объём воды при уровне level: BFS по связной области ниже уровня от seed
     float EvalVolume(WaterBody b, float level, bool writeMask, out bool edgeTouch)
     {
         edgeTouch = false;
@@ -403,7 +516,30 @@ public class WaterSystem : MonoBehaviour
         return vol;
     }
 
-    // Разделение: насыпь разрезала лужу — объём делим пропорционально вместимости
+    // Есть ли водная связность между точкой и лужей (не через гребень)
+    bool ConnectsToBody(WaterBody b, Vector2Int node)
+    {
+        if (!b.Contains(node)) return false;
+        int nodeIdx = b.LocalIndex(node);
+        float lvl = Mathf.Max(b.targetLevel, b.heights[nodeIdx]) + 0.05f;
+
+        System.Array.Clear(b.visit, 0, b.visit.Length);
+        int head = 0, tail = 0;
+        b.queue[tail++] = nodeIdx; b.visit[nodeIdx] = 1;
+        int W = b.W, H = b.H;
+        while (head < tail)
+        {
+            int idx = b.queue[head++];
+            if (b.wet[idx] != 0) return true;
+            int x = idx % W, z = idx / W;
+            if (x > 0) { int n = idx - 1; if (b.visit[n] == 0 && b.heights[n] < lvl) { b.visit[n] = 1; b.queue[tail++] = n; } }
+            if (x < W - 1) { int n = idx + 1; if (b.visit[n] == 0 && b.heights[n] < lvl) { b.visit[n] = 1; b.queue[tail++] = n; } }
+            if (z > 0) { int n = idx - W; if (b.visit[n] == 0 && b.heights[n] < lvl) { b.visit[n] = 1; b.queue[tail++] = n; } }
+            if (z < H - 1) { int n = idx + W; if (b.visit[n] == 0 && b.heights[n] < lvl) { b.visit[n] = 1; b.queue[tail++] = n; } }
+        }
+        return false;
+    }
+
     bool TrySplit(WaterBody b)
     {
         float oldLevel = b.targetLevel;
@@ -457,13 +593,13 @@ public class WaterSystem : MonoBehaviour
             int r = Mathf.Max(maxx - minx, maxz - minz) / 2 + BoundsMargin;
             SetBounds(nb, seed, r);
             nb.volume = share;
-            nb.dirty = true;   // solved = false -> появится только с корректным уровнем
+            nb.displayLevel = oldLevel;
+            nb.dirty = true;
         }
         RemoveBody(b);
         return true;
     }
 
-    // Слияние: мокрые области двух луж соприкоснулись
     void MergePass(WaterBody b)
     {
         if (!b.hasWet) return;
@@ -475,11 +611,17 @@ public class WaterSystem : MonoBehaviour
                 b.bounds.yMax + 1 < o.bounds.y || o.bounds.yMax + 1 < b.bounds.y) continue;
             if (!Touches(b, o)) continue;
 
+            float maxDisplay = Mathf.Max(b.displayLevel, o.displayLevel);
+
             b.volume += o.volume;
             if (HeightAt(o, o.seed) < HeightAt(b, b.seed)) b.seed = o.seed;
             RemoveBody(o);
             if (!b.Contains(b.seed))
                 SetBounds(b, b.seed, Mathf.Max(b.bounds.width, b.bounds.height) / 2 + BoundsMargin);
+
+            b.displayLevel = maxDisplay;
+            b.spillDirty = true;
+            b.capVolume = float.PositiveInfinity;
             b.dirty = true; b.terrainChanged = false;
             lastTouched = b;
             return;
@@ -531,16 +673,26 @@ public class WaterSystem : MonoBehaviour
     WaterBody FindNearestBody(Vector2Int node, float radiusMeters)
     {
         WaterBody best = null;
-        float bestSqr = float.PositiveInfinity;
-        float rSqr = radiusMeters * radiusMeters;
+        float bestDist = float.PositiveInfinity;
+        int marginNodes = Mathf.CeilToInt(radiusMeters / Mathf.Min(stepX, stepZ));
+
         for (int i = 0; i < bodies.Count; i++)
         {
             WaterBody b = bodies[i];
+            if (node.x < b.bounds.x - marginNodes || node.x >= b.bounds.xMax + marginNodes ||
+                node.y < b.bounds.y - marginNodes || node.y >= b.bounds.yMax + marginNodes)
+                continue;
+            // Только если между курсором и лужей нет гребня
+            if (!ConnectsToBody(b, node)) continue;
+
             float dx = (b.seed.x - node.x) * stepX;
             float dz = (b.seed.y - node.y) * stepZ;
-            float sqr = dx * dx + dz * dz;
-            if (!b.Contains(node) && sqr > rSqr) continue;
-            if (sqr < bestSqr) { bestSqr = sqr; best = b; }
+            float dist = dx * dx + dz * dz;
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                best = b;
+            }
         }
         return best;
     }
@@ -561,7 +713,7 @@ public class WaterSystem : MonoBehaviour
         b.mesh.MarkDynamic();
         b.mf.sharedMesh = b.mesh;
         b.targetLevel = b.displayLevel = HeightAt(b, seed);
-        b.go.SetActive(false);   // до первого расчёта не показываем
+        b.go.SetActive(false);
         bodies.Add(b);
         return b;
     }
@@ -577,7 +729,9 @@ public class WaterSystem : MonoBehaviour
         int n = b.W * b.H;
         b.heights = new float[n]; b.visit = new byte[n];
         b.wet = new byte[n]; b.meshWet = new byte[n]; b.queue = new int[n];
+        b.bottleneck = new float[n]; b.parent = new int[n];
         b.hasWet = false; b.wetList.Clear();
+        b.spillDirty = true;
         CacheHeights(b);
     }
 
@@ -641,5 +795,50 @@ public class WaterSystem : MonoBehaviour
             if (!found) return false;
         }
         return true;
+    }
+
+    sealed class IdxHeap
+    {
+        int[] ids = new int[1024];
+        float[] keys = new float[1024];
+        int count;
+        public void Clear() => count = 0;
+        public void Push(int id, float key)
+        {
+            if (count == ids.Length)
+            {
+                System.Array.Resize(ref ids, ids.Length * 2);
+                System.Array.Resize(ref keys, keys.Length * 2);
+            }
+            int i = count++;
+            ids[i] = id; keys[i] = key;
+            while (i > 0)
+            {
+                int p = (i - 1) >> 1;
+                if (keys[p] <= keys[i]) break;
+                (ids[p], ids[i]) = (ids[i], ids[p]);
+                (keys[p], keys[i]) = (keys[i], keys[p]);
+                i = p;
+            }
+        }
+        public bool TryPop(out int id, out float key)
+        {
+            if (count == 0) { id = -1; key = 0; return false; }
+            id = ids[0]; key = keys[0];
+            count--;
+            ids[0] = ids[count]; keys[0] = keys[count];
+            int i = 0;
+            while (true)
+            {
+                int l = i * 2 + 1, r = l + 1, m = i;
+                if (l < count && keys[l] < keys[m]) m = l;
+                if (r < count && keys[r] < keys[m]) m = r;
+                if (m == i) break;
+                (ids[m], ids[i]) = (ids[i], ids[m]);
+                (keys[m], keys[i]) = (keys[i], keys[m]);
+                i = m;
+            }
+            return true;
+        }
     }
 }
