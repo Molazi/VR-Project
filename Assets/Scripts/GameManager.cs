@@ -718,33 +718,9 @@ public class GameManager : MonoBehaviour
     // =========================================================
     readonly Dictionary<Color, Material> particleMaterials = new();
 
-    Material GetParticleMaterial(Color c)
-    {
-        Color key = new Color(Mathf.Round(c.r * 8f) / 8f, Mathf.Round(c.g * 8f) / 8f, Mathf.Round(c.b * 8f) / 8f);
-        if (!particleMaterials.TryGetValue(key, out Material m))
-        {
-            m = new Material(Shader.Find("Unlit/Color")) { color = key };
-            particleMaterials[key] = m;
-        }
-        return m;
-    }
 
-    void SpawnPhysicsParticles(Vector3 pos, Color color, int count, float size, float lifetime, float force)
-    {
-        for (int i = 0; i < count; i++)
-        {
-            GameObject cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            cube.transform.position = pos + Random.insideUnitSphere * 0.05f;
-            cube.transform.localScale = Vector3.one * size;
-            cube.transform.rotation = Random.rotation;
-            Rigidbody rb = cube.AddComponent<Rigidbody>();
-            rb.mass = 0.1f;
-            rb.AddForce(Random.onUnitSphere * force, ForceMode.Impulse);
-            Renderer rend = cube.GetComponent<Renderer>();
-            rend.sharedMaterial = GetParticleMaterial(color);
-            Destroy(cube, lifetime);
-        }
-    }
+
+   
 
     RectInt AutoPaintByHeight(Vector3 worldPos)
     {
