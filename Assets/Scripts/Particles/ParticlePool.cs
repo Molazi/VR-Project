@@ -253,9 +253,41 @@ public class ParticlePool : MonoBehaviour
             LightProbeUsage.Off);
     }
 
+    // ================= Утилиты =================
+
+    // Средний цвет текстуры. Работает и с нечитаемыми текстурами.
+    public static Color AverageTextureColor(Texture tex, Color fallback)
+    {
+        if (tex == null) return fallback;
+
+        RenderTexture rt = RenderTexture.GetTemporary(16, 16, 0, RenderTextureFormat.ARGB32);
+        RenderTexture prev = RenderTexture.active;
+        Texture2D tmp = new Texture2D(16, 16, TextureFormat.RGBA32, false);
+
+        Graphics.Blit(tex, rt);
+        RenderTexture.active = rt;
+        tmp.ReadPixels(new Rect(0, 0, 16, 16), 0, 0);
+        tmp.Apply();
+        RenderTexture.active = prev;
+        RenderTexture.ReleaseTemporary(rt);
+
+        Color32[] px = tmp.GetPixels32();
+        Destroy(tmp);
+
+        long r = 0, g = 0, b = 0;
+        int n = 0;
+        for (int i = 0; i < px.Length; i++)
+        {
+            if (px[i].a < 8) continue;
+            r += px[i].r; g += px[i].g; b += px[i].b; n++;
+        }
+        if (n == 0) return fallback;
+        return new Color(r / (255f * n), g / (255f * n), b / (255f * n), 1f);
+    }
+
     // ================= Пресеты =================
 
-    [ContextMenu("Пресет: основной")]
+    [ContextMenu("Пресет: i5-10400 + 1660 Super")]
     void PresetMid()
     {
         particlesEnabled = true;
