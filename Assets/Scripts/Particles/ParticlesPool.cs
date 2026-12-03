@@ -252,4 +252,37 @@ public class ParticlePool : MonoBehaviour
             ShadowCastingMode.Off, false, gameObject.layer, null,
             LightProbeUsage.Off);
     }
+
+    // ================= Пресеты =================
+
+    [ContextMenu("Пресет: основной")]
+    void PresetMid()
+    {
+        particlesEnabled = true;
+        maxAlive = 240;
+        physics = true; groundCollision = true;
+        gravity = -9.81f; bounce = 0.35f; groundFriction = 0.55f; airDrag = 0.2f;
+        deformCount = 5; deformSize = 0.055f; deformLife = 1.1f; deformSpeed = 1.8f;
+        paintCount = 6; paintSize = 0.045f; paintLife = 0.9f; paintSpeed = 1.4f;
+        waterCount = 4; waterSize = 0.05f; waterLife = 0.8f; waterSpeed = 1.6f;
+    }
+
+    [ContextMenu("Пресет: максимум качества")]
+    void PresetHigh()
+    {
+        PresetMid();
+        maxAlive = 600;
+        deformCount = 10; paintCount = 12; waterCount = 8;
+        deformLife = 1.5f; paintLife = 1.2f;
+    }
+
+    [ContextMenu("Пресет: слабый ПК")]
+    void PresetLow()
+    {
+        PresetMid();
+        maxAlive = 120;
+        deformCount = 3; paintCount = 3; waterCount = 2;
+        deformLife = 0.8f; paintLife = 0.7f; waterLife = 0.6f;
+        groundCollision = false;
+    }
 }
