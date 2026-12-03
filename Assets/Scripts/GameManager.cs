@@ -185,7 +185,8 @@ public class GameManager : MonoBehaviour
         if (targetTerrain != null)
             waterSystem.Initialize(targetTerrain, ResolveWaterMaterial(), actionHistory);
 
-        particles = gameObject.AddComponent<ParticlePool>();
+        particles = GetComponent<ParticlePool>();
+        if (particles == null) particles = gameObject.AddComponent<ParticlePool>();
         particles.Initialize(targetTerrain);
 
         if (materialLibraryAsset != null) materialLibrary = materialLibraryAsset.library;
