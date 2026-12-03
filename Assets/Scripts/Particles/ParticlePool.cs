@@ -24,19 +24,19 @@ public class ParticlePool : MonoBehaviour
 
     [Header("Копание / насыпь")]
     public int deformCount = 5;
-    public float deformSize = 0.055f;
+    public float deformSize = 0.11f;
     public float deformLife = 1.1f;
     public float deformSpeed = 1.8f;
 
     [Header("Покраска")]
     public int paintCount = 6;
-    public float paintSize = 0.045f;
+    public float paintSize = 0.085f;
     public float paintLife = 0.9f;
     public float paintSpeed = 1.4f;
 
     [Header("Вода")]
     public int waterCount = 4;
-    public float waterSize = 0.05f;
+    public float waterSize = 0.1f;
     public float waterLife = 0.8f;
     public float waterSpeed = 1.6f;
     public Color waterColor = new Color(0.45f, 0.65f, 0.85f);
@@ -287,7 +287,7 @@ public class ParticlePool : MonoBehaviour
 
     // ================= Пресеты =================
 
-    [ContextMenu("Пресет: i5-10400 + 1660 Super")]
+    [ContextMenu("Пресет: основной")]
     void PresetMid()
     {
         particlesEnabled = true;
@@ -299,7 +299,7 @@ public class ParticlePool : MonoBehaviour
         waterCount = 4; waterSize = 0.05f; waterLife = 0.8f; waterSpeed = 1.6f;
     }
 
-    [ContextMenu("Пресет: максимум качества")]
+    [ContextMenu("Пресет: качество")]
     void PresetHigh()
     {
         PresetMid();
@@ -308,7 +308,7 @@ public class ParticlePool : MonoBehaviour
         deformLife = 1.5f; paintLife = 1.2f;
     }
 
-    [ContextMenu("Пресет: слабый ПК")]
+    [ContextMenu("Пресет: производительность")]
     void PresetLow()
     {
         PresetMid();
