@@ -292,11 +292,16 @@ public class ParticlePool : MonoBehaviour
     {
         particlesEnabled = true;
         maxAlive = 240;
+
         physics = true; groundCollision = true;
         gravity = -9.81f; bounce = 0.35f; groundFriction = 0.55f; airDrag = 0.2f;
-        deformCount = 5; deformSize = 0.055f; deformLife = 1.1f; deformSpeed = 1.8f;
-        paintCount = 6; paintSize = 0.045f; paintLife = 0.9f; paintSpeed = 1.4f;
-        waterCount = 4; waterSize = 0.05f; waterLife = 0.8f; waterSpeed = 1.6f;
+        sleepSpeed = 0.3f;
+
+        sizeJitter = 0.35f; lifeJitter = 0.25f; shrinkAtEnd = 0.3f;
+
+        deformCount = 5; deformSize = 0.11f; deformLife = 1.1f; deformSpeed = 1.8f;
+        paintCount = 6; paintSize = 0.085f; paintLife = 0.9f; paintSpeed = 1.4f;
+        waterCount = 4; waterSize = 0.10f; waterLife = 0.8f; waterSpeed = 1.6f;
     }
 
     [ContextMenu("Пресет: качество")]
@@ -306,6 +311,7 @@ public class ParticlePool : MonoBehaviour
         maxAlive = 600;
         deformCount = 10; paintCount = 12; waterCount = 8;
         deformLife = 1.5f; paintLife = 1.2f;
+        deformSize = 0.14f; paintSize = 0.10f; waterSize = 0.12f;
     }
 
     [ContextMenu("Пресет: производительность")]
@@ -315,6 +321,7 @@ public class ParticlePool : MonoBehaviour
         maxAlive = 120;
         deformCount = 3; paintCount = 3; waterCount = 2;
         deformLife = 0.8f; paintLife = 0.7f; waterLife = 0.6f;
+        deformSize = 0.10f; paintSize = 0.08f; waterSize = 0.09f;
         groundCollision = false;
     }
 }
