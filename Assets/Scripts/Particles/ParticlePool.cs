@@ -18,6 +18,8 @@ public class ParticlePool : MonoBehaviour
     public float sleepSpeed = 0.3f;
 
     [Header("Вид")]
+    [Tooltip("Общий множитель размера всех частиц")]
+    [Range(0.25f, 4f)] public float sizeMultiplier = 1f;
     [Range(0f, 1f)] public float sizeJitter = 0.35f;
     [Range(0f, 1f)] public float lifeJitter = 0.25f;
     [Range(0.05f, 1f)] public float shrinkAtEnd = 0.3f;
@@ -36,7 +38,7 @@ public class ParticlePool : MonoBehaviour
 
     [Header("Вода")]
     public int waterCount = 4;
-    public float waterSize = 0.1f;
+    public float waterSize = 0.10f;
     public float waterLife = 0.8f;
     public float waterSpeed = 1.6f;
     public Color waterColor = new Color(0.45f, 0.65f, 0.85f);
@@ -60,6 +62,8 @@ public class ParticlePool : MonoBehaviour
     int aliveCount;
 
     public int AliveCount => aliveCount;
+
+    // ================= Инициализация =================
 
     public void Initialize(Terrain t)
     {
@@ -141,6 +145,8 @@ public class ParticlePool : MonoBehaviour
                      float life, float speed, float upBias)
     {
         if (!particlesEnabled || count <= 0 || pool == null) return;
+
+        size *= sizeMultiplier;
 
         for (int i = 0; i < count; i++)
         {
@@ -255,24 +261,24 @@ public class ParticlePool : MonoBehaviour
 
     // ================= Утилиты =================
 
-    // Средний цвет текстуры. Работает и с нечитаемыми текстурами.
+    // Средний цвет текстуры. Работает и с нечитаемыми (non-readable) текстурами.
     public static Color AverageTextureColor(Texture tex, Color fallback)
     {
         if (tex == null) return fallback;
 
-        RenderTexture rt = RenderTexture.GetTemporary(16, 16, 0, RenderTextureFormat.ARGB32);
+        RenderTexture rt = RenderTexture.GetTemporary(
+            16, 16, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
         RenderTexture prev = RenderTexture.active;
         Texture2D tmp = new Texture2D(16, 16, TextureFormat.RGBA32, false);
 
         Graphics.Blit(tex, rt);
         RenderTexture.active = rt;
         tmp.ReadPixels(new Rect(0, 0, 16, 16), 0, 0);
-        tmp.Apply();
         RenderTexture.active = prev;
         RenderTexture.ReleaseTemporary(rt);
 
         Color32[] px = tmp.GetPixels32();
-        Destroy(tmp);
+        Object.Destroy(tmp);
 
         long r = 0, g = 0, b = 0;
         int n = 0;
@@ -282,7 +288,9 @@ public class ParticlePool : MonoBehaviour
             r += px[i].r; g += px[i].g; b += px[i].b; n++;
         }
         if (n == 0) return fallback;
-        return new Color(r / (255f * n), g / (255f * n), b / (255f * n), 1f);
+
+        Color c = new Color(r / (255f * n), g / (255f * n), b / (255f * n), 1f);
+        return QualitySettings.activeColorSpace == ColorSpace.Linear ? c.linear : c;
     }
 
     // ================= Пресеты =================
@@ -297,6 +305,7 @@ public class ParticlePool : MonoBehaviour
         gravity = -9.81f; bounce = 0.35f; groundFriction = 0.55f; airDrag = 0.2f;
         sleepSpeed = 0.3f;
 
+        sizeMultiplier = 1f;
         sizeJitter = 0.35f; lifeJitter = 0.25f; shrinkAtEnd = 0.3f;
 
         deformCount = 5; deformSize = 0.11f; deformLife = 1.1f; deformSpeed = 1.8f;
@@ -304,7 +313,7 @@ public class ParticlePool : MonoBehaviour
         waterCount = 4; waterSize = 0.10f; waterLife = 0.8f; waterSpeed = 1.6f;
     }
 
-    [ContextMenu("Пресет: качество")]
+    [ContextMenu("Пресет: максимум качества")]
     void PresetHigh()
     {
         PresetMid();
@@ -314,7 +323,7 @@ public class ParticlePool : MonoBehaviour
         deformSize = 0.14f; paintSize = 0.10f; waterSize = 0.12f;
     }
 
-    [ContextMenu("Пресет: производительность")]
+    [ContextMenu("Пресет: слабый ПК")]
     void PresetLow()
     {
         PresetMid();

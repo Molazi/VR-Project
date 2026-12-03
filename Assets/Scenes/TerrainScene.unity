@@ -1641,23 +1641,24 @@ MonoBehaviour:
   physics: 1
   groundCollision: 1
   gravity: -9.81
-  bounce: 0.733
+  bounce: 0.35
   groundFriction: 0.55
   airDrag: 0.2
   sleepSpeed: 0.3
+  sizeMultiplier: 1
   sizeJitter: 0.35
   lifeJitter: 0.25
   shrinkAtEnd: 0.3
-  deformCount: 20
-  deformSize: 0.01
+  deformCount: 10
+  deformSize: 0.14
   deformLife: 1.5
   deformSpeed: 1.8
   paintCount: 12
-  paintSize: 0.045
+  paintSize: 0.1
   paintLife: 1.2
   paintSpeed: 1.4
   waterCount: 8
-  waterSize: 0.05
+  waterSize: 0.12
   waterLife: 0.8
   waterSpeed: 1.6
   waterColor: {r: 0.45, g: 0.65, b: 0.85, a: 1}
