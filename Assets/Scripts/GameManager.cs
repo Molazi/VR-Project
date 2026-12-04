@@ -1303,4 +1303,5 @@ public class GameManager : MonoBehaviour
         if (exposeSoilLabel) exposeSoilLabel.text = exposeSoilOnDeform ? "Вскопанная земля: ВКЛ" : "Вскопанная земля: ВЫКЛ";
         SetButtonColors(exposeSoilButton, exposeSoilOnDeform ? new Color32(38, 73, 60, 255) : ButtonColor);
     }
+
 }
