@@ -1437,6 +1437,7 @@ GameObject:
   m_Component:
   - component: {fileID: 1246732380}
   - component: {fileID: 1246732381}
+  - component: {fileID: 1246732382}
   m_Layer: 0
   m_Name: GameManager
   m_TagString: Untagged
@@ -1490,18 +1491,6 @@ MonoBehaviour:
   placementScale: {x: 4, y: 4, z: 4}
   placementSink: 2
   placementIndicatorRadius: 0.5
-  digParticleCount: 12
-  digParticleSize: 0.05
-  digParticleForce: 0.8
-  raiseParticleCount: 12
-  raiseParticleSize: 0.05
-  raiseParticleForce: 0.8
-  paintParticleCount: 8
-  paintParticleSize: 0.04
-  paintParticleForce: 0.9
-  waterParticleCount: 130
-  waterParticleSize: 0.1
-  waterParticleForce: 9
   rayDownAngle: 5
   laserColor: {r: 0, g: 1, b: 0.07855177, a: 1}
   digRingColor: {r: 1, g: 0.45, b: 0, a: 1}
@@ -1634,6 +1623,45 @@ MonoBehaviour:
   raiseSoilAmount: 1
   soilHaloMultiplier: 1.4
   soilBlend: 0.45
+--- !u!114 &1246732382
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1246732379}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: fa1bdc1f11988ce4ca2643597f889865, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::ParticlePool
+  particlesEnabled: 1
+  maxAlive: 600
+  particleShader: {fileID: 4800000, guid: 674d2be279bc4064b944860e7bfabc33, type: 3}
+  physics: 1
+  groundCollision: 1
+  gravity: -9.81
+  bounce: 0.35
+  groundFriction: 0.55
+  airDrag: 0.2
+  sleepSpeed: 0.3
+  sizeMultiplier: 1
+  sizeJitter: 0.35
+  lifeJitter: 0.25
+  shrinkAtEnd: 0.3
+  deformCount: 10
+  deformSize: 0.14
+  deformLife: 1.5
+  deformSpeed: 1.8
+  paintCount: 12
+  paintSize: 0.1
+  paintLife: 1.2
+  paintSpeed: 1.4
+  waterCount: 8
+  waterSize: 0.12
+  waterLife: 0.8
+  waterSpeed: 1.6
+  waterColor: {r: 0.45, g: 0.65, b: 0.85, a: 1}
 --- !u!1 &1305649876 stripped
 GameObject:
   m_CorrespondingSourceObject: {fileID: 1767192433, guid: f6336ac4ac8b4d34bc5072418cdc62a0, type: 3}

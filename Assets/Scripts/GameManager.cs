@@ -39,24 +39,15 @@ public class GameManager : MonoBehaviour
     public float placementSink = 1f;
     public float placementIndicatorRadius = 0.5f;
 
-    // ========== Particles Settings ==========
-    [Header("Particles Settings")]
-    public int digParticleCount = 12;
-    public float digParticleSize = 0.05f;
-    public float digParticleForce = 0.8f;
-    public int raiseParticleCount = 12;
-    public float raiseParticleSize = 0.05f;
-    public float raiseParticleForce = 0.8f;
-    public int paintParticleCount = 20;
-    public float paintParticleSize = 0.04f;
-    public float paintParticleForce = 0.8f;
-    public int waterParticleCount = 50;
-    public float waterParticleSize = 0.1f;
-    public float waterParticleForce = 3.5f;
+    // ========== Частицы ==========
+    // Все настройки частиц — в компоненте ParticlePool на этом же объекте.
+    private ParticlePool particles;
+    private Color[] layerColors;
 
     // ========== Луч ==========
     [Header("Ray Settings")]
     public float rayDownAngle = 20f;
+
     [Header("Laser Visual")]
     public Color laserColor = Color.red;
     public Color digRingColor = new Color(1f, 0.45f, 0f);
@@ -113,6 +104,9 @@ public class GameManager : MonoBehaviour
     private TMP_Text placementTitleText, placementHelpText;
     private Sprite roundedUISprite;
     private Texture2D roundedUITexture;
+    private Sprite handleSprite;
+    private Texture2D handleTexture;
+    private readonly List<Sprite> createdSprites = new();
     private ToolMode styledMode = (ToolMode)(-1);
     private Slider waterRateSlider;
     private TMP_Text waterRateText, waterRateValueText;
@@ -122,8 +116,6 @@ public class GameManager : MonoBehaviour
     private TMP_Text autoPaintLabel;
     private Button exposeSoilButton;
     private TMP_Text exposeSoilLabel;
-
-
 
     [Header("Menu on Left Controller")]
     [Tooltip("Необязательно: левый контроллер. Если не задан, будет найден в сцене.")]
@@ -153,6 +145,7 @@ public class GameManager : MonoBehaviour
     private float lastHintBrush = float.NaN;
     private float lastHintStrength = float.NaN;
     private float lastHintPaint = float.NaN;
+    private float lastHintWaterRate = float.NaN;
     private int lastHintLayer = int.MinValue;
 
     private float[,] originalHeights;
@@ -175,8 +168,8 @@ public class GameManager : MonoBehaviour
 
     [Header("Вскопанная земля")]
     public bool exposeSoilOnDeform = true;
-    [Range(0f, 1f)] public float digSoilAmount = 0.9f;   // копаем — припылили
-    [Range(0f, 1f)] public float raiseSoilAmount = 1f;  // насыпаем — грунт
+    [Range(0f, 1f)] public float digSoilAmount = 0.9f;
+    [Range(0f, 1f)] public float raiseSoilAmount = 1f;
     [Range(1f, 2f)] public float soilHaloMultiplier = 1.4f;
     [Range(0.05f, 1f)] public float soilBlend = 0.45f;
 
@@ -186,18 +179,22 @@ public class GameManager : MonoBehaviour
     {
         if (targetTerrain == null) targetTerrain = Terrain.activeTerrain;
         if (targetTerrain != null) currentTerrainData = targetTerrain.terrainData;
-
         EnsureTerrainHeight();
+
         waterSystem = gameObject.AddComponent<WaterSystem>();
         if (targetTerrain != null)
             waterSystem.Initialize(targetTerrain, ResolveWaterMaterial(), actionHistory);
 
+        particles = GetComponent<ParticlePool>();
+        if (particles == null) particles = gameObject.AddComponent<ParticlePool>();
+        particles.Initialize(targetTerrain);
+
         if (materialLibraryAsset != null) materialLibrary = materialLibraryAsset.library;
         if (materialLibrary == null || materialLibrary.profiles == null || materialLibrary.profiles.Count == 0)
             materialLibrary = MaterialProfileLibrary.CreateDefault();
-        // if (targetTerrain != null) materialLibrary.ApplyAllToTerrain(targetTerrain);
 
         if (!placementPrefab) placementPrefab = defaultPlacementPrefab = CreateDefaultPlacementPrefab();
+
         CreateUI();
         if (uiRoot != null) uiRoot.SetActive(false);
         CreateLaser();
@@ -205,7 +202,6 @@ public class GameManager : MonoBehaviour
     }
 
     // Конвертация высоты террейна в 200 м с сохранением мирового рельефа.
-    // Выполняется один раз и сохраняется в ассете TerrainData.
     void EnsureTerrainHeight()
     {
         if (currentTerrainData == null) return;
@@ -245,7 +241,44 @@ public class GameManager : MonoBehaviour
             int alphaRes = currentTerrainData.alphamapResolution;
             originalAlphamaps = currentTerrainData.GetAlphamaps(0, 0, alphaRes, alphaRes);
         }
+
+        CacheLayerColors();
         ResetTerrainToOriginal();
+    }
+
+    // Средний цвет каждой текстуры слоя — для окраски частиц.
+    void CacheLayerColors()
+    {
+        if (targetTerrain == null || targetTerrain.terrainData == null) return;
+        TerrainLayer[] layers = targetTerrain.terrainData.terrainLayers;
+        layerColors = new Color[layers.Length];
+        for (int i = 0; i < layers.Length; i++)
+        {
+            Texture2D tex = layers[i] ? layers[i].diffuseTexture : null;
+            layerColors[i] = ParticlePool.AverageTextureColor(tex, new Color(0.6f, 0.5f, 0.4f));
+        }
+    }
+
+    Color LayerColor(int index)
+    {
+        if (layerColors != null && index >= 0 && index < layerColors.Length)
+            return layerColors[index];
+        return new Color(0.6f, 0.5f, 0.4f);
+    }
+
+    int DominantLayer(Vector3 worldPos)
+    {
+        if (!targetTerrain) return 0;
+        TerrainData d = targetTerrain.terrainData;
+        Vector3 lp = worldPos - targetTerrain.transform.position;
+        int x = Mathf.Clamp(Mathf.RoundToInt(lp.x / d.size.x * (d.alphamapWidth - 1)), 0, d.alphamapWidth - 1);
+        int y = Mathf.Clamp(Mathf.RoundToInt(lp.z / d.size.z * (d.alphamapHeight - 1)), 0, d.alphamapHeight - 1);
+        float[,,] a = d.GetAlphamaps(x, y, 1, 1);
+        int best = 0;
+        float bw = -1f;
+        for (int l = 0; l < d.alphamapLayers; l++)
+            if (a[0, 0, l] > bw) { bw = a[0, 0, l]; best = l; }
+        return best;
     }
 
     void OnDestroy()
@@ -254,13 +287,18 @@ public class GameManager : MonoBehaviour
         if (uiRoot) Destroy(uiRoot);
         if (roundedUISprite) Destroy(roundedUISprite);
         if (roundedUITexture) Destroy(roundedUITexture);
+        if (handleSprite) Destroy(handleSprite);
+        if (handleTexture) Destroy(handleTexture);
+        for (int i = 0; i < createdSprites.Count; i++)
+            if (createdSprites[i]) Destroy(createdSprites[i]);
+        createdSprites.Clear();
         if (defaultPlacementPrefab) Destroy(defaultPlacementPrefab);
-        foreach (var m in particleMaterials.Values) if (m) Destroy(m);
     }
 
     void ResetTerrainToOriginal()
     {
         waterSystem?.ClearAllImmediate();
+        particles?.ClearAll();
         if (currentTerrainData == null || originalHeights == null) return;
         currentTerrainData.SetHeights(0, 0, originalHeights);
         if (originalAlphamaps != null) currentTerrainData.SetAlphamaps(0, 0, originalAlphamaps);
@@ -295,6 +333,7 @@ public class GameManager : MonoBehaviour
         brushHint.color = Color.white;
         brushHint.outlineWidth = 0.15f;
         brushHint.outlineColor = Color.black;
+
         Material hintMaterial = new Material(brushHint.fontSharedMaterial);
         hintMaterial.SetInt("_ZTest", 8);
         hintMaterial.SetInt("_ZTestMode", 8);
@@ -302,6 +341,7 @@ public class GameManager : MonoBehaviour
         hintMaterial.renderQueue = 4000;
         hintMaterial.DisableKeyword("UNDERLAY_ON");
         brushHint.fontMaterial = hintMaterial;
+
         MeshRenderer hintRenderer = obj.GetComponent<MeshRenderer>();
         hintRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         hintRenderer.receiveShadows = false;
@@ -317,8 +357,11 @@ public class GameManager : MonoBehaviour
         brushHint.gameObject.SetActive(show);
         if (!show) return;
 
-        bool changed = currentMode != lastHintMode || !Mathf.Approximately(brushSize, lastHintBrush) ||
-                       !Mathf.Approximately(strength, lastHintStrength) || !Mathf.Approximately(paintStrength, lastHintPaint) ||
+        bool changed = currentMode != lastHintMode ||
+                       !Mathf.Approximately(brushSize, lastHintBrush) ||
+                       !Mathf.Approximately(strength, lastHintStrength) ||
+                       !Mathf.Approximately(paintStrength, lastHintPaint) ||
+                       !Mathf.Approximately(waterPourRate, lastHintWaterRate) ||
                        paintLayer != lastHintLayer;
 
         Transform controller = GetRightController();
@@ -345,6 +388,7 @@ public class GameManager : MonoBehaviour
         }
 
         if (!changed && lastHintText != "") return;
+
         string text = currentMode switch
         {
             ToolMode.Dig => $"Копание  •  Кисть {brushSize:F1} м  •  Сила {strength:F3}",
@@ -354,12 +398,14 @@ public class GameManager : MonoBehaviour
             ToolMode.Placement => "Размещение  •  Нажмите для установки",
             _ => ""
         };
+
         brushHint.text = text;
         lastHintText = text;
         lastHintMode = currentMode;
         lastHintBrush = brushSize;
         lastHintStrength = strength;
         lastHintPaint = paintStrength;
+        lastHintWaterRate = waterPourRate;
         lastHintLayer = paintLayer;
     }
 
@@ -374,8 +420,10 @@ public class GameManager : MonoBehaviour
     void Update()
     {
         if (toggleUIAction.action != null && toggleUIAction.action.WasPressedThisFrame()) ToggleUI();
+
         bool grip = activateAction.action != null && activateAction.action.IsPressed();
         bool just = activateAction.action != null && activateAction.action.WasPressedThisFrame();
+
         UpdateLaser(grip);
         HandleBrushButtons();
 
@@ -395,8 +443,7 @@ public class GameManager : MonoBehaviour
                     if (Time.time >= nextWaterParticleTime)
                     {
                         nextWaterParticleTime = Time.time + 0.25f;
-                        SpawnPhysicsParticles(wp, new Color(0.3f, 0.5f, 1f),
-                            Mathf.Max(4, waterParticleCount / 6), waterParticleSize, 1.2f, waterParticleForce * 0.5f);
+                        if (particles != null) particles.EmitWater(wp);
                     }
                 }
             }
@@ -476,16 +523,19 @@ public class GameManager : MonoBehaviour
         if (!laserLine) return;
         Transform controller = GetRightController();
         if (!controller) { laserLine.enabled = false; UpdateBrushHint(Vector3.zero, false); return; }
+
         Vector3 direction = Quaternion.AngleAxis(rayDownAngle, controller.right) * controller.forward;
         Ray ray = new Ray(controller.position, direction);
         int mask = 1 << LayerMask.NameToLayer("Terrain");
         if (mask == 0) mask = -1;
+
         if (!Physics.Raycast(ray, out RaycastHit hit, maxDistance, mask))
         {
             laserLine.enabled = false;
             UpdateBrushHint(Vector3.zero, false);
             return;
         }
+
         if (currentMode == ToolMode.Water) { DrawBrushIndicator(hit.point, 0.6f); return; }
         if (currentMode == ToolMode.Placement) { DrawBrushIndicator(hit.point, placementIndicatorRadius); return; }
         DrawBrushIndicator(hit.point);
@@ -495,13 +545,16 @@ public class GameManager : MonoBehaviour
     {
         Terrain terrain = targetTerrain;
         if (!terrain) { laserLine.enabled = false; return; }
+
         const int segments = 48;
         const float heightOffset = 0.1f;
+
         laserLine.enabled = true;
         laserLine.useWorldSpace = true;
         laserLine.loop = true;
         laserLine.positionCount = segments;
         laserLine.widthMultiplier = 2f;
+
         Color ringColor = currentMode switch
         {
             ToolMode.Dig => digRingColor,
@@ -513,6 +566,7 @@ public class GameManager : MonoBehaviour
         };
         laserLine.startColor = ringColor;
         laserLine.endColor = ringColor;
+
         float indicatorRadius = radius > 0f ? radius : brushSize;
         for (int i = 0; i < segments; i++)
         {
@@ -524,12 +578,16 @@ public class GameManager : MonoBehaviour
             position.y = terrainHeight + heightOffset;
             laserLine.SetPosition(i, position);
         }
+
         UpdateBrushHint(center, true);
     }
 
     Transform GetRightController()
     {
-        if (rightController && rightController.gameObject.activeInHierarchy && (rightController.name == "RightHand Controller" || rightController.name == "Right Controller")) return rightController;
+        if (rightController && rightController.gameObject.activeInHierarchy &&
+            (rightController.name == "RightHand Controller" || rightController.name == "Right Controller"))
+            return rightController;
+
         rightController = null;
         foreach (Transform t in FindObjectsByType<Transform>(FindObjectsInactive.Exclude))
         {
@@ -558,9 +616,11 @@ public class GameManager : MonoBehaviour
         Camera camera = Camera.main;
         Transform parent = controller ? controller : (camera ? camera.transform : null);
         if (uiRoot.transform.parent != parent) uiRoot.transform.SetParent(parent, false);
+
         Vector3 position = controller ? wristMenuOffset : (camera ? new Vector3(0, 0, uiDistance) : new Vector3(0, 2, 1.5f));
         Quaternion rotation = controller ? Quaternion.Euler(wristMenuEulerAngles) : (camera ? Quaternion.identity : Quaternion.Euler(0, 180, 0));
         Vector3 scale = controller ? wristMenuScale : uiScale;
+
         if (uiRoot.transform.localPosition != position) uiRoot.transform.localPosition = position;
         if (uiRoot.transform.localRotation != rotation) uiRoot.transform.localRotation = rotation;
         if (uiRoot.transform.localScale != scale) uiRoot.transform.localScale = scale;
@@ -573,6 +633,7 @@ public class GameManager : MonoBehaviour
         cachedLeftMenuAnchor = null;
         if (Time.unscaledTime - leftMenuSearchTime < 1f) return null;
         leftMenuSearchTime = Time.unscaledTime;
+
         string[] names = { "Left Controller", "LeftController", "Left Hand Controller", "LeftHand Controller" };
         foreach (string name in names)
         {
@@ -588,10 +649,10 @@ public class GameManager : MonoBehaviour
         if (TryGetTerrainHit(ctrl, out Vector3 point)) PerformAction(point);
     }
 
-    void ApplyDeformTool(Vector3 worldPos, float signedStrength, int particleCount, float particleSize, float particleForce)
+    void ApplyDeformTool(Vector3 worldPos, float signedStrength)
     {
         activeTerrainAction.Record(targetTerrain, worldPos, DeformWorkRadius, () => DeformTerrain(worldPos, signedStrength));
-        SpawnPhysicsParticles(worldPos, new Color(0.77f, 0.64f, 0.52f), particleCount, particleSize, 1.5f, particleForce);
+        if (particles != null) particles.EmitDeform(worldPos, LayerColor(DominantLayer(worldPos)));
     }
 
     void DeformTerrain(Vector3 worldPos, float signedStrength)
@@ -638,12 +699,10 @@ public class GameManager : MonoBehaviour
                     float sign = currentMode == ToolMode.Dig ? -1f : 1f;
                     float mps = (strength / 0.05f) * maxDeformMetersPerSecond;
                     float delta = sign * mps * terrainStepSeconds / targetTerrain.terrainData.size.y;
-                    if (currentMode == ToolMode.Dig)
-                        ApplyDeformTool(worldPos, delta, digParticleCount, digParticleSize, digParticleForce);
-                    else
-                        ApplyDeformTool(worldPos, delta, raiseParticleCount, raiseParticleSize, raiseParticleForce);
+                    ApplyDeformTool(worldPos, delta);
                     break;
                 }
+
             case ToolMode.Paint:
                 {
                     Vector3 wp = worldPos;
@@ -655,13 +714,14 @@ public class GameManager : MonoBehaviour
                         TerrainDeformer.PaintTexture(targetTerrain, wp, brushSize, paintStrength, paintLayer);
                         float[,,] newAlphas = data.GetAlphamaps(bounds.x, bounds.y, bounds.width, bounds.height);
                         RectInt hr = TerrainMaterialShaper.ApplyMaterialShape(
-                        targetTerrain, bounds, oldAlphas, newAlphas, materialLibrary.profiles,
-                        reliefIntensity, weightSharpness, paintShapeBlend);
+                            targetTerrain, bounds, oldAlphas, newAlphas, materialLibrary.profiles,
+                            reliefIntensity, weightSharpness, paintShapeBlend);
                         if (hr.width > 0 && hr.height > 0) waterSystem?.NotifyTerrainChanged(hr);
                     });
-                    SpawnPhysicsParticles(wp, Random.ColorHSV(0f, 1f, 0.7f, 1f, 0.8f, 1f), paintParticleCount, paintParticleSize, 2f, paintParticleForce);
+                    if (particles != null) particles.EmitPaint(wp, LayerColor(paintLayer));
                     break;
                 }
+
             case ToolMode.Placement:
                 PlaceObject(worldPos);
                 break;
@@ -672,9 +732,11 @@ public class GameManager : MonoBehaviour
     {
         if (!placementPrefab) { Debug.LogWarning("Назначьте Placement Prefab."); return; }
         CompleteActiveActions();
+
         GameObject instance = Instantiate(placementPrefab, worldPos, placementPrefab.transform.rotation);
         instance.SetActive(true);
         instance.transform.localScale = placementScale;
+
         Renderer[] renderers = instance.GetComponentsInChildren<Renderer>();
         if (renderers.Length > 0)
         {
@@ -692,6 +754,7 @@ public class GameManager : MonoBehaviour
         rock.name = "Камень";
         rock.SetActive(false);
         rock.transform.SetParent(transform, false);
+
         Mesh mesh = rock.GetComponent<MeshFilter>().mesh;
         Vector3[] vertices = mesh.vertices;
         for (int i = 0; i < vertices.Length; i++)
@@ -713,59 +776,23 @@ public class GameManager : MonoBehaviour
     void ClearAllWater() => waterSystem.ClearAll();
     void RemoveLastWater() => waterSystem.RemoveLast();
 
-    // =========================================================
-    // Частицы (с кэшем материалов, чтобы не текла память)
-    // =========================================================
-    readonly Dictionary<Color, Material> particleMaterials = new();
-
-    Material GetParticleMaterial(Color c)
-    {
-        Color key = new Color(Mathf.Round(c.r * 8f) / 8f, Mathf.Round(c.g * 8f) / 8f, Mathf.Round(c.b * 8f) / 8f);
-        if (!particleMaterials.TryGetValue(key, out Material m))
-        {
-            m = new Material(Shader.Find("Unlit/Color")) { color = key };
-            particleMaterials[key] = m;
-        }
-        return m;
-    }
-
-    void SpawnPhysicsParticles(Vector3 pos, Color color, int count, float size, float lifetime, float force)
-    {
-        for (int i = 0; i < count; i++)
-        {
-            GameObject cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            cube.transform.position = pos + Random.insideUnitSphere * 0.05f;
-            cube.transform.localScale = Vector3.one * size;
-            cube.transform.rotation = Random.rotation;
-            Rigidbody rb = cube.AddComponent<Rigidbody>();
-            rb.mass = 0.1f;
-            rb.AddForce(Random.onUnitSphere * force, ForceMode.Impulse);
-            Renderer rend = cube.GetComponent<Renderer>();
-            rend.sharedMaterial = GetParticleMaterial(color);
-            Destroy(cube, lifetime);
-        }
-    }
-
     RectInt AutoPaintByHeight(Vector3 worldPos)
     {
         if (!targetTerrain) return default;
         TerrainData data = targetTerrain.terrainData;
-        Vector3 lp = worldPos - targetTerrain.transform.position;
-        int w = data.alphamapWidth, h = data.alphamapHeight;
-        int cx = Mathf.RoundToInt(lp.x / data.size.x * (w - 1));
-        int cy = Mathf.RoundToInt(lp.z / data.size.z * (h - 1));
-        int rad = Mathf.Clamp(Mathf.CeilToInt(brushSize / data.size.x * w), 1, 50);
-        int x0 = Mathf.Max(0, cx - rad), x1 = Mathf.Min(w - 1, cx + rad);
-        int y0 = Mathf.Max(0, cy - rad), y1 = Mathf.Min(h - 1, cy + rad);
-        int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+
+        RectInt b = GetAlphaBoundsForPaint(worldPos, brushSize);
+        int x0 = b.x, y0 = b.y, bw = b.width, bh = b.height;
         if (bw <= 0 || bh <= 0) return default;
 
         float[,,] oldAlphas = data.GetAlphamaps(x0, y0, bw, bh);
         float[,,] alphas = data.GetAlphamaps(x0, y0, bw, bh);
         float[,] heights = data.GetHeights(x0, y0, bw, bh);
+
         float rockRel = rockHeight / data.size.y;
         float soilRel = soilHeight / data.size.y;
         float blendRange = 5f / data.size.y;
+
         for (int y = 0; y < bh; y++)
             for (int x = 0; x < bw; x++)
             {
@@ -776,6 +803,7 @@ public class GameManager : MonoBehaviour
                 else if (hgt <= soilRel - blendRange) wSoil = 1f;
                 else if (hgt < soilRel + blendRange) { float t = (hgt - (soilRel - blendRange)) / (blendRange * 2f); wSoil = 1f - t; wGrass = t; }
                 else wGrass = 1f;
+
                 for (int l = 0; l < data.alphamapLayers; l++)
                 {
                     if (l == rockLayerIndex) alphas[y, x, l] = wRock;
@@ -784,6 +812,7 @@ public class GameManager : MonoBehaviour
                     else alphas[y, x, l] = 0f;
                 }
             }
+
         data.SetAlphamaps(x0, y0, alphas);
         RectInt shaped = TerrainMaterialShaper.ApplyMaterialShape(targetTerrain, new RectInt(x0, y0, bw, bh),
             oldAlphas, alphas, materialLibrary.profiles, reliefIntensity, weightSharpness, 1f);
@@ -811,7 +840,6 @@ public class GameManager : MonoBehaviour
             reliefIntensity, weightSharpness, paintShapeBlend);
         if (hr.width > 0 && hr.height > 0) waterSystem?.NotifyTerrainChanged(hr);
     }
-
 
     string GetLayerName(int idx)
     {
@@ -849,15 +877,16 @@ public class GameManager : MonoBehaviour
         uiRoot.GetComponent<Canvas>().renderMode = RenderMode.WorldSpace;
         uiRoot.GetComponent<RectTransform>().sizeDelta = new Vector2(800, 500);
         uiRoot.layer = LayerMask.NameToLayer("UI");
+
         CreateRoundedUISprite();
 
         Image frame = MakeImage("PanelFrame", uiRoot.transform, Vector2.zero, new Vector2(800, 500), new Color32(64, 102, 88, 255));
         ApplyRounded(frame);
         Image panel = MakeImage("Panel", uiRoot.transform, new Vector2(2, 2), new Vector2(796, 496), PanelColor);
         ApplyRounded(panel);
+
         Image accent = MakeImage("HeaderAccent", uiRoot.transform, new Vector2(25, 19), new Vector2(5, 42), AccentColor);
         accent.raycastTarget = false;
-
         TMP_Text heading = MakeText("Heading", "Рельеф и вода", new Vector2(43, 13), new Vector2(360, 38), 29);
         heading.fontStyle = FontStyles.Bold;
         TMP_Text subtitle = MakeText("Subtitle", "МАСТЕРСКАЯ ЛАНДШАФТА", new Vector2(44, 49), new Vector2(370, 21), 15);
@@ -865,24 +894,31 @@ public class GameManager : MonoBehaviour
 
         Image mainCard = MakeImage("Workspace", uiRoot.transform, new Vector2(24, 86), new Vector2(504, 305), new Color32(24, 37, 40, 255));
         ApplyRounded(mainCard); mainCard.raycastTarget = false;
+
         Image details = MakeImage("ToolDetails", uiRoot.transform, new Vector2(540, 86), new Vector2(236, 305), new Color32(29, 49, 46, 255));
         ApplyRounded(details); details.raycastTarget = false; infoCard = details.gameObject;
+
         Image surfaces = MakeImage("SurfaceCard", uiRoot.transform, new Vector2(24, 86), new Vector2(405, 305), new Color32(24, 37, 40, 255));
         ApplyRounded(surfaces); surfaces.raycastTarget = false; paintCard = surfaces.gameObject;
+
         Image settings = MakeImage("PaintSettingsCard", uiRoot.transform, new Vector2(441, 86), new Vector2(335, 305), new Color32(29, 49, 46, 255));
         ApplyRounded(settings); settings.raycastTarget = false; paintParametersCard = settings.gameObject;
+
         Image separator = MakeImage("NavigationDivider", uiRoot.transform, new Vector2(24, 409), new Vector2(752, 1), new Color32(52, 75, 69, 255));
         separator.raycastTarget = false;
 
         TMP_Text infoCaption = MakeText("InfoCaption", "ИНСТРУМЕНТ", new Vector2(560, 108), new Vector2(190, 25), 15);
         infoCaption.color = AccentColor;
         infoCaption.transform.SetParent(infoCard.transform, true);
+
         toolNameText = MakeText("ToolName", "", new Vector2(560, 140), new Vector2(190, 55), 27);
         toolNameText.fontStyle = FontStyles.Bold;
         toolNameText.transform.SetParent(infoCard.transform, true);
+
         toolDescriptionText = MakeText("ToolDescription", "", new Vector2(560, 210), new Vector2(185, 110), 19);
         toolDescriptionText.color = MutedColor;
         toolDescriptionText.transform.SetParent(infoCard.transform, true);
+
         paintSectionText = MakeText("PaintSection", "ВЫБЕРИТЕ ПОКРЫТИЕ", new Vector2(46, 105), new Vector2(350, 26), 16);
         paintSectionText.color = AccentColor;
 
@@ -941,12 +977,15 @@ public class GameManager : MonoBehaviour
             int index = i;
             Button button = MakeButton("Layer" + i, "", new Vector2(46 + (i % 4) * 91, 142 + ((i % 8) / 4) * 82), new Vector2(76, 68));
             button.onClick.AddListener(() => paintLayer = index);
+
             Image preview = MakeImage("Preview", button.transform, new Vector2(4, 4), new Vector2(68, 60), ButtonColor);
             preview.raycastTarget = false;
             if (layers[i] && layers[i].diffuseTexture)
             {
                 Texture2D texture = layers[i].diffuseTexture;
-                preview.sprite = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), new Vector2(0.5f, 0.5f));
+                Sprite sprite = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), new Vector2(0.5f, 0.5f));
+                createdSprites.Add(sprite);
+                preview.sprite = sprite;
                 preview.color = Color.white;
             }
             layerButtons.Add(button);
@@ -956,6 +995,7 @@ public class GameManager : MonoBehaviour
         nextLayersButton = MakeButton("NextLayers", "▶", new Vector2(358, 323), new Vector2(43, 42));
         previousLayersButton.onClick.AddListener(() => { layerPage = Mathf.Max(0, layerPage - 1); UpdateUI(); });
         nextLayersButton.onClick.AddListener(() => { layerPage = Mathf.Min((layerButtons.Count - 1) / 8, layerPage + 1); UpdateUI(); });
+
         paintLayerText = MakeText("SelectedLayer", "", new Vector2(46, 329), new Vector2(250, 26), 18);
         paintLayerText.color = MutedColor;
 
@@ -979,6 +1019,19 @@ public class GameManager : MonoBehaviour
             }
         roundedUITexture.Apply();
         roundedUISprite = Sprite.Create(roundedUITexture, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect, new Vector4(16, 16, 16, 16));
+    }
+
+    Sprite GetHandleSprite()
+    {
+        if (handleSprite) return handleSprite;
+        handleTexture = new Texture2D(32, 32, TextureFormat.RGBA32, false);
+        handleTexture.name = "Slider Handle";
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++)
+                handleTexture.SetPixel(x, y, new Vector2(x - 15.5f, y - 15.5f).sqrMagnitude <= 240f ? Color.white : Color.clear);
+        handleTexture.Apply();
+        handleSprite = Sprite.Create(handleTexture, new Rect(0, 0, 32, 32), new Vector2(0.5f, 0.5f));
+        return handleSprite;
     }
 
     void ApplyRounded(Image image)
@@ -1023,6 +1076,7 @@ public class GameManager : MonoBehaviour
         Button button = image.gameObject.AddComponent<Button>();
         button.targetGraphic = image;
         SetButtonColors(button, ButtonColor);
+
         TMP_Text text = MakeText(name + "Label", label, Vector2.zero, size, 22);
         text.transform.SetParent(image.transform, false);
         text.rectTransform.anchorMin = Vector2.zero;
@@ -1088,6 +1142,7 @@ public class GameManager : MonoBehaviour
         fillAreaRect.pivot = new Vector2(0.5f, 0.5f);
         fillAreaRect.anchoredPosition = Vector2.zero;
         fillAreaRect.sizeDelta = new Vector2(-24, 6);
+
         Image fill = MakeImage("Fill", fillArea.transform, Vector2.zero, Vector2.zero, AccentColor);
         fill.raycastTarget = false;
         ApplyRounded(fill);
@@ -1104,14 +1159,10 @@ public class GameManager : MonoBehaviour
         handleAreaRect.pivot = new Vector2(0.5f, 0.5f);
         handleAreaRect.anchoredPosition = Vector2.zero;
         handleAreaRect.sizeDelta = new Vector2(0, 0);
+
         Image handle = MakeImage("Handle", handleArea.transform, Vector2.zero, new Vector2(24, 24), AccentColor);
         handle.raycastTarget = false;
-        Texture2D circle = new Texture2D(32, 32, TextureFormat.RGBA32, false);
-        for (int y = 0; y < 32; y++)
-            for (int x = 0; x < 32; x++)
-                circle.SetPixel(x, y, new Vector2(x - 15.5f, y - 15.5f).sqrMagnitude <= 240f ? Color.white : Color.clear);
-        circle.Apply();
-        handle.sprite = Sprite.Create(circle, new Rect(0, 0, 32, 32), new Vector2(0.5f, 0.5f));
+        handle.sprite = GetHandleSprite();
         handle.rectTransform.anchorMin = handle.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
         handle.rectTransform.pivot = new Vector2(0.5f, 0.5f);
         handle.rectTransform.anchoredPosition = Vector2.zero;
@@ -1134,9 +1185,11 @@ public class GameManager : MonoBehaviour
     void UpdateUI()
     {
         if (!brushSizeSlider) return;
+
         bool paint = currentMode == ToolMode.Paint;
         bool water = currentMode == ToolMode.Water;
         bool terrain = currentMode == ToolMode.Dig || currentMode == ToolMode.Raise;
+
         infoCard.SetActive(!paint);
         paintCard.SetActive(paint);
         paintParametersCard.SetActive(paint);
@@ -1195,12 +1248,13 @@ public class GameManager : MonoBehaviour
         paintValueText.gameObject.SetActive(paint);
         paintValueText.rectTransform.anchoredPosition = new Vector2(678, -249);
         paintLayerText.gameObject.SetActive(paint);
+
         waterRateText.gameObject.SetActive(water);
         waterRateValueText.gameObject.SetActive(water);
         waterRateSlider.gameObject.SetActive(water);
-
         removeLastWaterButton.gameObject.SetActive(water);
         clearWaterButton.gameObject.SetActive(water);
+
         bool pagedLayers = paint && layerButtons.Count > 8;
         previousLayersButton.gameObject.SetActive(pagedLayers);
         nextLayersButton.gameObject.SetActive(pagedLayers);
@@ -1220,27 +1274,34 @@ public class GameManager : MonoBehaviour
         radiusValueText.text = $"{brushSize:F1} м";
         strengthValueText.text = $"{Mathf.RoundToInt(Mathf.InverseLerp(0.001f, 0.05f, strength) * 100)}%";
         paintValueText.text = $"{Mathf.RoundToInt(Mathf.InverseLerp(0f, 2f, paintStrength) * 100)}%";
+
         reliefText.gameObject.SetActive(paint);
         reliefValueText.gameObject.SetActive(paint);
         reliefSlider.gameObject.SetActive(paint);
         autoPaintButton.gameObject.SetActive(paint);
+
         waterRateSlider.SetValueWithoutNotify(waterPourRate);
         waterRateValueText.text = $"{waterPourRate:F1} м³/с";
         waterRateValueText.color = MutedColor;
         radiusValueText.color = strengthValueText.color = paintValueText.color = MutedColor;
+
         reliefSlider.SetValueWithoutNotify(reliefIntensity);
         reliefValueText.text = $"{reliefIntensity:F2}";
         reliefValueText.color = MutedColor;
+
         if (autoPaintLabel) autoPaintLabel.text = autoPaintByHeight ? "Авто-текстура по высоте: ВКЛ" : "Авто-текстура по высоте: ВЫКЛ";
         SetButtonColors(autoPaintButton, autoPaintByHeight ? new Color32(38, 73, 60, 255) : ButtonColor);
+
         paintLayerText.text = GetLayerName(paintLayer);
         for (int i = 0; i < layerButtons.Count; i++)
         {
             layerButtons[i].gameObject.SetActive(paint && i / 8 == layerPage);
             layerButtons[i].GetComponent<Image>().color = i == paintLayer ? AccentColor : TrackColor;
         }
+
         exposeSoilButton.gameObject.SetActive(terrain);
         if (exposeSoilLabel) exposeSoilLabel.text = exposeSoilOnDeform ? "Вскопанная земля: ВКЛ" : "Вскопанная земля: ВЫКЛ";
         SetButtonColors(exposeSoilButton, exposeSoilOnDeform ? new Color32(38, 73, 60, 255) : ButtonColor);
     }
+
 }
