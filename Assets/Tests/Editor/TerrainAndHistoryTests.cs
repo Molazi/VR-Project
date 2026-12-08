@@ -93,14 +93,14 @@ public class TerrainAndHistoryTests
         object history = Activator.CreateInstance(actionHistory);
         Assert.DoesNotThrow(() => actionHistory.GetMethod("Undo").Invoke(history, null));
         Assert.DoesNotThrow(() => actionHistory.GetMethod("Redo").Invoke(history, null));
-        object action = Activator.CreateInstance(terrainAction);
+        object action = Activator.CreateInstance(terrainAction, new object[] { null });
         terrainAction.GetMethod("Record").Invoke(action, new object[] { terrain, Centre, 10f, (Action)(() => { }) });
         Assert.That((bool)terrainAction.GetProperty("HasChanges").GetValue(action), Is.False);
     }
 
     private object RecordChange(float strength)
     {
-        object action = Activator.CreateInstance(terrainAction);
+        object action = Activator.CreateInstance(terrainAction, new object[] { null });
         terrainAction.GetMethod("Record").Invoke(action, new object[] { terrain, Centre, 10f, (Action)(() => Deform(strength, 10f, 10f, 90f)) });
         terrainAction.GetMethod("Complete").Invoke(action, null);
         Assert.That((bool)terrainAction.GetProperty("HasChanges").GetValue(action), Is.True);

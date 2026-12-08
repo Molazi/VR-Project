@@ -5,49 +5,55 @@ using UnityEngine;
 public class WaterTests
 {
     [Test]
-    public void WaterState_ClonePreservesDataWithoutSharingMask()
+    public void WaterBody_ContainsUsesExclusiveUpperBounds()
     {
-        Type type = Type.GetType("WaterState, Assembly-CSharp", true);
-        bool[,] originalMask = { { true, false }, { false, true } };
-        Vector3 center = new Vector3(3, 4, 5);
-        object original = Activator.CreateInstance(type, center, 4f, originalMask, Vector3.zero, 1f, 2f);
-        object clone = type.GetMethod("Clone").Invoke(original, null);
-        var clonedMask = (bool[,])type.GetField("mask").GetValue(clone);
-        originalMask[0, 0] = false;
-        Assert.That(clonedMask[0, 0], Is.True);
-        Assert.That(clonedMask[0, 1], Is.False);
-        Assert.That(type.GetField("center").GetValue(clone), Is.EqualTo(center));
-        Assert.That((float)type.GetField("cellSizeZ").GetValue(clone), Is.EqualTo(2f));
+        Type type = Type.GetType("WaterBody, Assembly-CSharp", true);
+        object body = Activator.CreateInstance(type);
+        type.GetField("bounds").SetValue(body, new RectInt(10, 20, 4, 3));
+        type.GetField("W").SetValue(body, 4);
+        var contains = type.GetMethod("Contains");
+        Assert.That((bool)contains.Invoke(body, new object[] { new Vector2Int(10, 20) }), Is.True);
+        Assert.That((bool)contains.Invoke(body, new object[] { new Vector2Int(13, 22) }), Is.True);
+        Assert.That((bool)contains.Invoke(body, new object[] { new Vector2Int(14, 22) }), Is.False);
+        Assert.That((bool)contains.Invoke(body, new object[] { new Vector2Int(13, 23) }), Is.False);
+        Assert.That((int)type.GetMethod("LocalIndex").Invoke(body, new object[] { new Vector2Int(13, 22) }), Is.EqualTo(11));
     }
 
     [Test]
-    public void WaterGenerator_NullTerrainReturnsUnsuccessfulResult()
+    public void Pour_WithoutTerrainRejectsVolumeAndLeavesSystemEmpty()
     {
-        Type generator = Type.GetType("WaterGenerator, Assembly-CSharp", true);
-        object result = generator.GetMethod("Generate").Invoke(null, new object[] { null, Vector3.zero, 1f, 3f });
-        Assert.That((bool)result.GetType().GetField("success").GetValue(result), Is.False);
-    }
-
-    [Test]
-    public void WaterMesh_NonemptyMaskCreatesMeshAndCollider()
-    {
-        Type type = Type.GetType("ProceduralWaterMesh, Assembly-CSharp", true);
-        var water = new GameObject("Water test");
-        Mesh mesh = null;
+        Type type = Type.GetType("WaterSystem, Assembly-CSharp", true);
+        var go = new GameObject("Water test");
         try
         {
-            Component component = water.AddComponent(type);
-            type.GetMethod("BuildFromMask").Invoke(component, new object[] { new bool[,] { { true, true }, { true, true } }, Vector3.zero, 1f, 1f, 2f });
-            mesh = water.GetComponent<MeshFilter>().sharedMesh;
-            Assert.That(mesh, Is.Not.Null);
-            Assert.That(mesh.vertexCount, Is.GreaterThan(0));
-            Assert.That(mesh.triangles.Length, Is.GreaterThan(0));
-            Assert.That(water.GetComponent<MeshCollider>().sharedMesh, Is.EqualTo(mesh));
+            Component system = go.AddComponent(type);
+            Assert.That((bool)type.GetMethod("Pour").Invoke(system, new object[] { Vector3.zero, 1f }), Is.False);
+            Assert.That((int)type.GetProperty("BodyCount").GetValue(system), Is.Zero);
+            Assert.That((float)type.GetProperty("TotalVolume").GetValue(system), Is.Zero);
+        }
+        finally { UnityEngine.Object.DestroyImmediate(go); }
+    }
+
+    [TestCase(0f)]
+    [TestCase(-1f)]
+    public void Pour_NonPositiveVolumeDoesNotCreateWater(float volume)
+    {
+        Type type = Type.GetType("WaterSystem, Assembly-CSharp", true);
+        var terrainData = new TerrainData { heightmapResolution = 33, size = new Vector3(100, 100, 100) };
+        var terrainObject = Terrain.CreateTerrainGameObject(terrainData);
+        var go = new GameObject("Water test");
+        try
+        {
+            Component system = go.AddComponent(type);
+            type.GetMethod("Initialize").Invoke(system, new object[] { terrainObject.GetComponent<Terrain>(), null, null });
+            Assert.That((bool)type.GetMethod("Pour").Invoke(system, new object[] { new Vector3(50, 0, 50), volume }), Is.False);
+            Assert.That((int)type.GetProperty("BodyCount").GetValue(system), Is.Zero);
         }
         finally
         {
-            UnityEngine.Object.DestroyImmediate(water);
-            if (mesh) UnityEngine.Object.DestroyImmediate(mesh);
+            UnityEngine.Object.DestroyImmediate(go);
+            UnityEngine.Object.DestroyImmediate(terrainObject);
+            UnityEngine.Object.DestroyImmediate(terrainData);
         }
     }
 }
