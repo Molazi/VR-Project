@@ -159,6 +159,14 @@ public class GameManager : MonoBehaviour
     public float maxDeformMetersPerSecond = 25f;
     private float terrainStepAccum;
     private float terrainStepSeconds;
+    [Tooltip("Подстраивать частоту штрихов под замеренную стоимость")]
+    public bool adaptiveStrokeRate = true;
+    [Range(0.05f, 0.5f)] public float deformTimeShare = 0.25f;
+    [Range(0.05f, 0.25f)] public float maxStrokeInterval = 0.15f;
+    [Tooltip("Порог изменения веса слоя, ниже которого шейпер не нужен")]
+    [Range(0.0005f, 0.02f)] public float soilChangeThreshold = 0.003f;
+    private float lastStrokeMs;
+    private readonly System.Diagnostics.Stopwatch strokeWatch = new System.Diagnostics.Stopwatch();
 
     [Header("Material Shaping")]
     [Range(0f, 2f)] public float reliefIntensity = 1f;
@@ -170,7 +178,7 @@ public class GameManager : MonoBehaviour
     public bool exposeSoilOnDeform = true;
     [Range(0f, 1f)] public float digSoilAmount = 0.9f;
     [Range(0f, 1f)] public float raiseSoilAmount = 1f;
-    [Range(1f, 2f)] public float soilHaloMultiplier = 1.4f;
+    [Range(1f, 2f)] public float soilHaloMultiplier = 1.15f;
     [Range(0.05f, 1f)] public float soilBlend = 0.45f;
 
     float DeformWorkRadius => exposeSoilOnDeform ? brushSize * soilHaloMultiplier : brushSize;
@@ -450,12 +458,25 @@ public class GameManager : MonoBehaviour
             else if (grip && controller != null)
             {
                 terrainStepAccum += Time.deltaTime;
-                if (terrainStepAccum >= actionInterval)
+
+                float interval = actionInterval;
+                if (adaptiveStrokeRate && lastStrokeMs > 0.1f)
                 {
-                    terrainStepSeconds = Mathf.Min(terrainStepAccum, 0.2f);
+                    float budgeted = lastStrokeMs * 0.001f / Mathf.Max(0.05f, deformTimeShare);
+                    interval = Mathf.Clamp(budgeted, actionInterval, maxStrokeInterval);
+                }
+
+                if (terrainStepAccum >= interval)
+                {
+                    terrainStepSeconds = Mathf.Min(terrainStepAccum, 0.3f);
                     terrainStepAccum = 0f;
                     if (activeTerrainAction == null) activeTerrainAction = new TerrainAction(waterSystem);
+
+                    strokeWatch.Restart();
                     ExecuteAction(controller);
+                    strokeWatch.Stop();
+                    float ms = (float)strokeWatch.Elapsed.TotalMilliseconds;
+                    lastStrokeMs = lastStrokeMs <= 0f ? ms : Mathf.Lerp(lastStrokeMs, ms, 0.4f);
                 }
             }
         }
@@ -823,20 +844,102 @@ public class GameManager : MonoBehaviour
     {
         if (!targetTerrain) return;
         TerrainData data = targetTerrain.terrainData;
+        int layers = data.alphamapLayers;
+        if (soilLayerIndex < 0 || soilLayerIndex >= layers) return;
+
         float radius = brushSize * soilHaloMultiplier;
         float amount = signedStrength < 0f ? digSoilAmount : raiseSoilAmount;
 
-        RectInt bounds = GetAlphaBoundsForPaint(worldPos, radius);
-        if (bounds.width <= 0 || bounds.height <= 0) return;
-        float[,,] oldAlphas = data.GetAlphamaps(bounds.x, bounds.y, bounds.width, bounds.height);
+        RectInt b = GetAlphaBoundsForPaint(worldPos, radius);
+        if (b.width <= 0 || b.height <= 0) return;
 
-        RectInt touched = TerrainDeformer.BlendLayerCapped(
-            targetTerrain, worldPos, radius, soilLayerIndex, amount, soilBlend);
-        if (touched.width <= 0 || touched.height <= 0) return;
+        float[,,] oldA = data.GetAlphamaps(b.x, b.y, b.width, b.height);
+        float[,,] newA = (float[,,])oldA.Clone();
 
-        float[,,] newAlphas = data.GetAlphamaps(bounds.x, bounds.y, bounds.width, bounds.height);
+        Vector3 lp = worldPos - targetTerrain.transform.position;
+        float cx = lp.x / data.size.x * (data.alphamapWidth - 1);
+        float cy = lp.z / data.size.z * (data.alphamapHeight - 1);
+        float rad = Mathf.Max(1e-3f, radius / data.size.x * (data.alphamapWidth - 1));
+        float rad2 = rad * rad;
+
+        int x0 = Mathf.Max(b.x, Mathf.FloorToInt(cx - rad));
+        int x1 = Mathf.Min(b.x + b.width - 1, Mathf.CeilToInt(cx + rad));
+        int y0 = Mathf.Max(b.y, Mathf.FloorToInt(cy - rad));
+        int y1 = Mathf.Min(b.y + b.height - 1, Mathf.CeilToInt(cy + rad));
+
+        int minX = int.MaxValue, maxX = int.MinValue, minY = int.MaxValue, maxY = int.MinValue;
+        float maxDelta = 0f;
+
+        for (int gy = y0; gy <= y1; gy++)
+        {
+            float dz = gy - cy;
+            for (int gx = x0; gx <= x1; gx++)
+            {
+                float dx = gx - cx;
+                float d2 = dx * dx + dz * dz;
+                if (d2 > rad2) continue;
+
+                int lx = gx - b.x, ly = gy - b.y;
+                float t = 1f - Mathf.Sqrt(d2) / rad;
+                float k = soilBlend * Mathf.SmoothStep(0f, 1f, t);
+                if (k <= 0f) continue;
+
+                float w = newA[ly, lx, soilLayerIndex];
+                float others = 0f;
+                for (int l = 0; l < layers; l++)
+                    if (l != soilLayerIndex) others += newA[ly, lx, l];
+
+                float nw = Mathf.Lerp(w, amount, k);
+                float delta = nw - w;
+                if (Mathf.Abs(delta) <= 1e-5f) continue;
+                if (delta < 0f && others <= 1e-5f) continue;
+
+                float newOthers = Mathf.Max(0f, 1f - nw);
+                float scale = others > 1e-5f ? newOthers / others : 0f;
+                for (int l = 0; l < layers; l++)
+                    if (l != soilLayerIndex) newA[ly, lx, l] *= scale;
+                newA[ly, lx, soilLayerIndex] = nw;
+
+                float ad = Mathf.Abs(delta);
+                if (ad > maxDelta) maxDelta = ad;
+                if (ad > soilChangeThreshold)
+                {
+                    if (lx < minX) minX = lx;
+                    if (lx > maxX) maxX = lx;
+                    if (ly < minY) minY = ly;
+                    if (ly > maxY) maxY = ly;
+                }
+            }
+        }
+
+        // Грунт уже насыщен — альфы и шейпер не трогаем вообще
+        if (maxDelta <= 1e-5f) return;
+
+        data.SetAlphamaps(b.x, b.y, newA);
+
+        // Изменения ниже порога — рельеф пересчитывать не нужно
+        if (maxX < minX || maxY < minY) return;
+
+        const int pad = 2;
+        int sx = Mathf.Max(0, minX - pad);
+        int sy = Mathf.Max(0, minY - pad);
+        int sw = Mathf.Min(b.width - sx, maxX - minX + 1 + pad * 2);
+        int sh = Mathf.Min(b.height - sy, maxY - minY + 1 + pad * 2);
+        if (sw <= 0 || sh <= 0) return;
+
+        float[,,] oldSub = new float[sh, sw, layers];
+        float[,,] newSub = new float[sh, sw, layers];
+        for (int y = 0; y < sh; y++)
+            for (int x = 0; x < sw; x++)
+                for (int l = 0; l < layers; l++)
+                {
+                    oldSub[y, x, l] = oldA[sy + y, sx + x, l];
+                    newSub[y, x, l] = newA[sy + y, sx + x, l];
+                }
+
         RectInt hr = TerrainMaterialShaper.ApplyMaterialShape(
-            targetTerrain, bounds, oldAlphas, newAlphas, materialLibrary.profiles,
+            targetTerrain, new RectInt(b.x + sx, b.y + sy, sw, sh),
+            oldSub, newSub, materialLibrary.profiles,
             reliefIntensity, weightSharpness, paintShapeBlend);
         if (hr.width > 0 && hr.height > 0) waterSystem?.NotifyTerrainChanged(hr);
     }
