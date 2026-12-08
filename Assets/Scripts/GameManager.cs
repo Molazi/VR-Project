@@ -942,9 +942,10 @@ public class GameManager : MonoBehaviour
         reliefSlider = MakeSlider("ReliefSlider", new Vector2(465, 372), new Vector2(284, 28), 0f, 2f, reliefIntensity);
         reliefSlider.onValueChanged.AddListener(v => reliefIntensity = v);
 
-        autoPaintButton = MakeButton("AutoPaint", "Авто-текстура по высоте: ВЫКЛ", new Vector2(48, 340), new Vector2(456, 50));
+        autoPaintButton = MakeButton("AutoPaint", "Авто-текстура по высоте: ВЫКЛ", new Vector2(46, 340), new Vector2(356, 40));
         autoPaintButton.onClick.AddListener(() => { autoPaintByHeight = !autoPaintByHeight; UpdateUI(); });
         autoPaintLabel = autoPaintButton.GetComponentInChildren<TMP_Text>();
+        if (autoPaintLabel) autoPaintLabel.fontSize = 20;
 
         exposeSoilButton = MakeButton("ExposeSoil", "Вскопанная земля: ВКЛ", new Vector2(48, 340), new Vector2(456, 50));
         exposeSoilButton.onClick.AddListener(() => { exposeSoilOnDeform = !exposeSoilOnDeform; UpdateUI(); });
@@ -991,12 +992,12 @@ public class GameManager : MonoBehaviour
             layerButtons.Add(button);
         }
 
-        previousLayersButton = MakeButton("PreviousLayers", "◀", new Vector2(307, 323), new Vector2(43, 42));
-        nextLayersButton = MakeButton("NextLayers", "▶", new Vector2(358, 323), new Vector2(43, 42));
+        previousLayersButton = MakeButton("PreviousLayers", "◀", new Vector2(307, 297), new Vector2(43, 32));
+        nextLayersButton = MakeButton("NextLayers", "▶", new Vector2(358, 297), new Vector2(43, 32));
         previousLayersButton.onClick.AddListener(() => { layerPage = Mathf.Max(0, layerPage - 1); UpdateUI(); });
         nextLayersButton.onClick.AddListener(() => { layerPage = Mathf.Min((layerButtons.Count - 1) / 8, layerPage + 1); UpdateUI(); });
 
-        paintLayerText = MakeText("SelectedLayer", "", new Vector2(46, 329), new Vector2(250, 26), 18);
+        paintLayerText = MakeText("SelectedLayer", "", new Vector2(46, 300), new Vector2(250, 26), 18);
         paintLayerText.color = MutedColor;
 
         AssignLayerRecursively(uiRoot, uiRoot.layer);
