@@ -2,28 +2,7 @@ using UnityEngine;
 
 public static class TerrainDeformer
 {
-    const int FalloffN = 256;
-    static readonly float[] smoothLUT = BuildSmoothLUT();
-    static readonly float[] linearLUT = BuildLinearLUT();
     static float[,] smoothScratch;
-
-    static float[] BuildSmoothLUT()
-    {
-        var a = new float[FalloffN + 1];
-        for (int i = 0; i <= FalloffN; i++) a[i] = Mathf.SmoothStep(0f, 1f, (float)i / FalloffN);
-        return a;
-    }
-    static float[] BuildLinearLUT()
-    {
-        var a = new float[FalloffN + 1];
-        for (int i = 0; i <= FalloffN; i++) a[i] = (float)i / FalloffN;
-        return a;
-    }
-    static float Falloff(float[] lut, float d2, float r2)
-    {
-        if (d2 >= r2) return 0f;
-        return lut[Mathf.Clamp(Mathf.RoundToInt((1f - d2 / r2) * FalloffN), 0, FalloffN)];
-    }
 
     public static void Deform(
         Terrain terrain, Vector3 worldPos, float strength, float brushSize,
@@ -45,6 +24,7 @@ public static class TerrainDeformer
         float minHeight = Mathf.Clamp01(minTerrainHeight / data.size.y);
         float maxHeight = Mathf.Clamp01(maxTerrainHeight / data.size.y);
         float r2 = (float)radius * radius;
+        float invR = 1f / radius;
 
         for (int y = 0; y < h; y++)
         {
@@ -54,7 +34,7 @@ public static class TerrainDeformer
                 int dx = x0 + x - cx;
                 float d2 = dx * dx + dy * dy;
                 if (d2 > r2) continue;
-                float influence = Falloff(smoothLUT, d2, r2);
+                float influence = Mathf.SmoothStep(0f, 1f, 1f - Mathf.Sqrt(d2) * invR);
                 float cur = heights[y, x];
                 if (strength < 0f && cur <= minHeight) continue;
                 if (strength > 0f && cur >= maxHeight) continue;
@@ -68,13 +48,15 @@ public static class TerrainDeformer
         {
             float cs = Mathf.Clamp01(smoothingStrength);
             int passCount = Mathf.CeilToInt(cs * 3f);
-            if (smoothScratch == null || smoothScratch.GetLength(0) < h || smoothScratch.GetLength(1) < w)
+            if (smoothScratch == null || smoothScratch.GetLength(0) != h || smoothScratch.GetLength(1) != w)
                 smoothScratch = new float[h, w];
+
             for (int pass = 0; pass < passCount; pass++)
             {
                 for (int y = 0; y < h; y++)
                     for (int x = 0; x < w; x++)
                         smoothScratch[y, x] = heights[y, x];
+
                 for (int y = 0; y < h; y++)
                 {
                     int dy = y0 + y - cy;
@@ -83,7 +65,7 @@ public static class TerrainDeformer
                         int dx = x0 + x - cx;
                         float d2 = dx * dx + dy * dy;
                         if (d2 > r2) continue;
-                        float influence = Falloff(smoothLUT, d2, r2);
+                        float influence = Mathf.SmoothStep(0f, 1f, 1f - Mathf.Sqrt(d2) * invR);
                         float sum = 0f; int count = 0;
                         for (int oy = -1; oy <= 1; oy++)
                         {
@@ -130,8 +112,10 @@ public static class TerrainDeformer
         float k = Mathf.Clamp01(blend);
         int layers = data.alphamapLayers;
         float r2 = (float)radius * radius;
+        float invR = 1f / radius;
         float[,,] a = data.GetAlphamaps(x0, y0, bw, bh);
         bool changed = false;
+
         for (int y = 0; y < bh; y++)
         {
             int dy = y0 + y - cy;
@@ -140,7 +124,7 @@ public static class TerrainDeformer
                 int dx = x0 + x - cx;
                 float d2 = dx * dx + dy * dy;
                 if (d2 > r2) continue;
-                float influence = Falloff(smoothLUT, d2, r2);
+                float influence = Mathf.SmoothStep(0f, 1f, 1f - Mathf.Sqrt(d2) * invR);
                 float target = influence * cap;
                 float cur = a[y, x, layerIndex];
                 if (target <= cur + 1e-4f) continue;
@@ -173,6 +157,7 @@ public static class TerrainDeformer
         if (terrain == null) return;
         TerrainData data = terrain.terrainData;
         if (layerIndex < 0 || layerIndex >= data.alphamapLayers) return;
+        if (data.alphamapLayers < 2) return;
         Vector3 localPos = worldPos - terrain.transform.position;
         int w = data.alphamapWidth, h = data.alphamapHeight;
         int cx = Mathf.RoundToInt(localPos.x / data.size.x * (w - 1));
@@ -182,24 +167,25 @@ public static class TerrainDeformer
         int y0 = Mathf.Max(0, cy - radius), y1 = Mathf.Min(h - 1, cy + radius);
         int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
         if (bw <= 0 || bh <= 0) return;
-        float r2 = (float)radius * radius;
+
         int layers = data.alphamapLayers;
+        float invR = 1f / radius;
+        float invOthers = 1f / (layers - 1);
         float[,,] alphamaps = data.GetAlphamaps(x0, y0, bw, bh);
+
         for (int y = 0; y < bh; y++)
         {
             int dy = y0 + y - cy;
             for (int x = 0; x < bw; x++)
             {
                 int dx = x0 + x - cx;
-                float d2 = dx * dx + dy * dy;
-                if (d2 > r2) continue;
-                float influence = Falloff(linearLUT, d2, r2);
+                float influence = Mathf.Clamp01(1f - Mathf.Sqrt(dx * dx + dy * dy) * invR);
                 float add = influence * strength * 0.5f;
                 float sum = 0f;
                 for (int l = 0; l < layers; l++)
                 {
                     float value = alphamaps[y, x, l];
-                    value += (l == layerIndex) ? add : -add / (layers - 1);
+                    value += (l == layerIndex) ? add : -add * invOthers;
                     value = Mathf.Clamp01(value);
                     alphamaps[y, x, l] = value;
                     sum += value;

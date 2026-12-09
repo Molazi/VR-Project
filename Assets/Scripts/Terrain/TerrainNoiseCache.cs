@@ -1,77 +1,65 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-// Кэш запечённого шума слоёв. Шум статичен (зависит только от мировой позиции
-// и параметров профиля), поэтому печём его тайлами и сэмплируем билинейно.
+// Точный кэш шума по узлам heightmap. Значение считается один раз на (узел, слой)
+// и переиспользуется. Никакой интерполяции — результат идентичен прямому вызову.
 public static class TerrainNoiseCache
 {
-    [Tooltip("Размер тайла в метрах")]
-    public static float tileMeters = 16f;
-    [Tooltip("Отсчётов на тайл (больше = точнее высокие частоты, дольше запекание)")]
-    public static int tileSamples = 33;
-    public static int maxTiles = 4096;
+    const int ChunkBits = 6;
+    const int ChunkSize = 1 << ChunkBits;
+    const int ChunkMask = ChunkSize - 1;
 
-    static readonly Dictionary<long, float[]> tiles = new();
-    static int sigTerrain, sigSizeX, sigSizeZ;
-    static bool hasSig;
+    [Tooltip("Потолок числа чанков в памяти (2048 ≈ 32 МБ)")]
+    public static int maxChunks = 2048;
 
-    public static void Clear() { tiles.Clear(); hasSig = false; }
+    static readonly Dictionary<long, float[]> chunks = new();
+    static TerrainData cachedData;
+    static int cachedRes;
+    static Vector3 cachedPos;
+    static float invStepX, invStepZ;
 
-    static void EnsureSignature(Terrain terrain)
+    public static void Clear()
     {
-        int t = terrain.terrainData.GetHashCode();
-        int sx = Mathf.RoundToInt(terrain.terrainData.size.x * 100f);
-        int sz = Mathf.RoundToInt(terrain.terrainData.size.z * 100f);
-        if (hasSig && sigTerrain == t && sigSizeX == sx && sigSizeZ == sz) return;
-        tiles.Clear();
-        sigTerrain = t; sigSizeX = sx; sigSizeZ = sz; hasSig = true;
+        chunks.Clear();
+        cachedData = null;
+    }
+
+    static void EnsureTerrain(Terrain t)
+    {
+        TerrainData d = t.terrainData;
+        if (cachedData == d && cachedRes == d.heightmapResolution) return;
+        chunks.Clear();
+        cachedData = d;
+        cachedRes = d.heightmapResolution;
+        cachedPos = t.transform.position;
+        invStepX = (cachedRes - 1) / d.size.x;
+        invStepZ = (cachedRes - 1) / d.size.z;
     }
 
     public static float Sample(Terrain terrain, float wx, float wz, TerrainMaterialProfile profile, int layer)
     {
-        EnsureSignature(terrain);
-        Vector3 pos = terrain.transform.position;
-        float lx = wx - pos.x, lz = wz - pos.z;
-        int tx = Mathf.FloorToInt(lx / tileMeters);
-        int tz = Mathf.FloorToInt(lz / tileMeters);
-        long key = ((long)tx << 40) ^ ((long)(tz & 0xFFFFF) << 20) ^ (uint)(layer & 0xFFFFF);
-        if (!tiles.TryGetValue(key, out float[] arr))
-        {
-            arr = Bake(terrain, profile, tx, tz);
-            if (tiles.Count >= maxTiles) tiles.Clear();
-            tiles[key] = arr;
-        }
-        int n = tileSamples;
-        float step = tileMeters / (n - 1);
-        float u = (lx - tx * tileMeters) / step + 1f;
-        float v = (lz - tz * tileMeters) / step + 1f;
-        int x0 = Mathf.Clamp(Mathf.FloorToInt(u), 0, n);
-        int z0 = Mathf.Clamp(Mathf.FloorToInt(v), 0, n);
-        int x1 = Mathf.Min(x0 + 1, n + 1);
-        int z1 = Mathf.Min(z0 + 1, n + 1);
-        float fx = Mathf.Clamp01(u - x0);
-        float fz = Mathf.Clamp01(v - z0);
-        int stride = n + 2;
-        float a = arr[z0 * stride + x0], b = arr[z0 * stride + x1];
-        float c = arr[z1 * stride + x0], d = arr[z1 * stride + x1];
-        return Mathf.Lerp(Mathf.Lerp(a, b, fx), Mathf.Lerp(c, d, fx), fz);
-    }
+        EnsureTerrain(terrain);
 
-    static float[] Bake(Terrain terrain, TerrainMaterialProfile profile, int tx, int tz)
-    {
-        int n = tileSamples;
-        int stride = n + 2;
-        float[] arr = new float[stride * stride];
-        float step = tileMeters / (n - 1);
-        Vector3 pos = terrain.transform.position;
-        float ox = pos.x + tx * tileMeters - step;
-        float oz = pos.z + tz * tileMeters - step;
-        for (int z = 0; z < stride; z++)
+        int hx = Mathf.RoundToInt((wx - cachedPos.x) * invStepX);
+        int hz = Mathf.RoundToInt((wz - cachedPos.z) * invStepZ);
+        int cx = hx >> ChunkBits, cz = hz >> ChunkBits;
+        long key = ((long)(cx & 0xFFFFF) << 40) ^ ((long)(cz & 0xFFFFF) << 20) ^ (uint)(layer & 0xFFFFF);
+
+        if (!chunks.TryGetValue(key, out float[] arr))
         {
-            float wz = oz + z * step;
-            for (int x = 0; x < stride; x++)
-                arr[z * stride + x] = TerrainNoise.Sample(ox + x * step, wz, profile);
+            if (chunks.Count >= maxChunks) chunks.Clear();
+            arr = new float[ChunkSize * ChunkSize];
+            for (int i = 0; i < arr.Length; i++) arr[i] = float.NaN;
+            chunks[key] = arr;
         }
-        return arr;
+
+        int li = (hz & ChunkMask) * ChunkSize + (hx & ChunkMask);
+        float v = arr[li];
+        if (float.IsNaN(v))
+        {
+            v = TerrainNoise.Sample(wx, wz, profile);
+            arr[li] = v;
+        }
+        return v;
     }
 }
