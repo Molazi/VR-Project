@@ -305,6 +305,7 @@ public class GameManager : MonoBehaviour
 
     void ResetTerrainToOriginal()
     {
+        TerrainNoiseCache.Clear();
         waterSystem?.ClearAllImmediate();
         particles?.ClearAll();
         if (currentTerrainData == null || originalHeights == null) return;
@@ -312,6 +313,9 @@ public class GameManager : MonoBehaviour
         if (originalAlphamaps != null) currentTerrainData.SetAlphamaps(0, 0, originalAlphamaps);
         currentTerrainData.SyncHeightmap();
     }
+
+    [ContextMenu("Обновить кэш шума материалов")]
+    void RefreshNoiseCache() => TerrainNoiseCache.Clear();
 
     void CreateLaser()
     {
