@@ -48,6 +48,8 @@ public static class TerrainDeformer
         {
             float cs = Mathf.Clamp01(smoothingStrength);
             int passCount = Mathf.CeilToInt(cs * 3f);
+            // Размеры строго совпадают: после обмена массивов SetHeights
+            // должен получить регион ровно w×h.
             if (smoothScratch == null || smoothScratch.GetLength(0) != h || smoothScratch.GetLength(1) != w)
                 smoothScratch = new float[h, w];
 
@@ -92,6 +94,8 @@ public static class TerrainDeformer
         data.SyncHeightmap();
     }
 
+    /// Не понижает уже существующую долю и не накапливает сверх потолка.
+    /// Возвращает затронутый rect альфамап (для шейпера) или default.
     public static RectInt BlendLayerCapped(
         Terrain terrain, Vector3 worldPos, float radiusMeters,
         int layerIndex, float maxWeight, float blend)
@@ -157,7 +161,7 @@ public static class TerrainDeformer
         if (terrain == null) return;
         TerrainData data = terrain.terrainData;
         if (layerIndex < 0 || layerIndex >= data.alphamapLayers) return;
-        if (data.alphamapLayers < 2) return;
+        if (data.alphamapLayers < 2) return;   // защита от деления на ноль
         Vector3 localPos = worldPos - terrain.transform.position;
         int w = data.alphamapWidth, h = data.alphamapHeight;
         int cx = Mathf.RoundToInt(localPos.x / data.size.x * (w - 1));

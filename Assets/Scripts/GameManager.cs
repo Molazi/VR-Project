@@ -317,6 +317,7 @@ public class GameManager : MonoBehaviour
     [ContextMenu("Обновить кэш шума материалов")]
     void RefreshNoiseCache() => TerrainNoiseCache.Clear();
 
+
     void CreateLaser()
     {
         GameObject obj = new GameObject("Laser");

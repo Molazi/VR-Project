@@ -10,6 +10,10 @@ public static class TerrainMaterialShaper
     static readonly float[] wOld = new float[MaxLayers];
     static readonly float[] wNew = new float[MaxLayers];
 
+    /// <summary>
+    /// Ведёт высоту к цели: база + форма(веса). oldAlphas — до покраски, newAlphas — после.
+    /// blend — доля приближения за один вызов.
+    /// </summary>
     public static RectInt ApplyMaterialShape(
         Terrain terrain, RectInt alphaBounds,
         float[,,] oldAlphas, float[,,] newAlphas,
@@ -24,6 +28,8 @@ public static class TerrainMaterialShaper
         int profileCount = Mathf.Min(Mathf.Min(data.alphamapLayers, profiles.Count), MaxLayers);
         if (profileCount == 0) return default;
 
+        // Предфильтр: слои, у которых есть вес хоть где-то в регионе.
+        // При 10 слоях внутренний цикл идёт по 2–3 активным, а не по всем.
         int aH = oldAlphas.GetLength(0), aW = oldAlphas.GetLength(1);
         int activeCount = 0;
         for (int l = 0; l < profileCount; l++)
@@ -66,7 +72,8 @@ public static class TerrainMaterialShaper
                 float wx = pos.x + (float)hx / (hmRes - 1) * data.size.x;
                 float amX = (wx - pos.x) / data.size.x * (amW - 1);
 
-                // Веса и проверка: изменились ли они вообще
+                // Веса и проверка: изменились ли они вообще.
+                // Если нет — dNew == dOld, высота не меняется, шум не нужен.
                 bool anyChange = false;
                 for (int ai = 0; ai < activeCount; ai++)
                 {
@@ -76,7 +83,7 @@ public static class TerrainMaterialShaper
                     wOld[ai] = wo; wNew[ai] = wn;
                     if (Mathf.Abs(wn - wo) > DeltaEps) anyChange = true;
                 }
-                if (!anyChange) continue;   // форма не меняется — шум не нужен
+                if (!anyChange) continue;
 
                 float normO = 0f, normN = 0f, dispO = 0f, dispN = 0f;
                 for (int ai = 0; ai < activeCount; ai++)
