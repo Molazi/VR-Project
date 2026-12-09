@@ -1057,15 +1057,15 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 1717954561962503726, guid: f6336ac4ac8b4d34bc5072418cdc62a0, type: 3}
       propertyPath: m_LocalPosition.x
-      value: 62.41
+      value: 162.1
       objectReference: {fileID: 0}
     - target: {fileID: 1717954561962503726, guid: f6336ac4ac8b4d34bc5072418cdc62a0, type: 3}
       propertyPath: m_LocalPosition.y
-      value: 97.2557
+      value: 118.16
       objectReference: {fileID: 0}
     - target: {fileID: 1717954561962503726, guid: f6336ac4ac8b4d34bc5072418cdc62a0, type: 3}
       propertyPath: m_LocalPosition.z
-      value: 100.910805
+      value: 129.4
       objectReference: {fileID: 0}
     - target: {fileID: 1717954561962503726, guid: f6336ac4ac8b4d34bc5072418cdc62a0, type: 3}
       propertyPath: m_LocalRotation.w
@@ -1150,7 +1150,7 @@ Transform:
   m_GameObject: {fileID: 1152176185}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 54.14, y: 104.2857, z: 133.8}
+  m_LocalPosition: {x: 137.2, y: 129.5, z: 175.6}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -1491,6 +1491,10 @@ MonoBehaviour:
   placementScale: {x: 4, y: 4, z: 4}
   placementSink: 2
   placementIndicatorRadius: 0.5
+  placementResourcesFolder: PlacementAsset
+  placementPreviewSize: 128
+  placementSampleGrid: 5
+  placementSeatBlend: 0.65
   rayDownAngle: 5
   laserColor: {r: 0, g: 1, b: 0.07855177, a: 1}
   digRingColor: {r: 1, g: 0.45, b: 0, a: 1}
@@ -1613,7 +1617,11 @@ MonoBehaviour:
   brushHintFontSize: 0.15
   brushHintMinAboveTerrain: 0.6
   brushHintControllerOffset: {x: 0, y: 0.06, z: 0}
-  maxDeformMetersPerSecond: 25
+  maxDeformMetersPerSecond: 12
+  adaptiveStrokeRate: 1
+  deformTimeShare: 0.107
+  maxStrokeInterval: 0.0916
+  soilChangeThreshold: 0.00197
   reliefIntensity: 1
   weightSharpness: 3
   paintShapeBlend: 0.35
@@ -1661,7 +1669,7 @@ MonoBehaviour:
   waterSize: 0.12
   waterLife: 0.8
   waterSpeed: 1.6
-  waterColor: {r: 0.45, g: 0.65, b: 0.85, a: 1}
+  waterColor: {r: 0.28184396, g: 0.52394086, b: 0.7660377, a: 1}
 --- !u!1 &1305649876 stripped
 GameObject:
   m_CorrespondingSourceObject: {fileID: 1767192433, guid: f6336ac4ac8b4d34bc5072418cdc62a0, type: 3}
@@ -6815,6 +6823,10 @@ PrefabInstance:
     serializedVersion: 3
     m_TransformParent: {fileID: 0}
     m_Modifications:
+    - target: {fileID: 1033489138817457020, guid: 27e5be6b3c70a5747985679ac877d5d5, type: 3}
+      propertyPath: m_DrawInstanced
+      value: 1
+      objectReference: {fileID: 0}
     - target: {fileID: 1033489138817457020, guid: 27e5be6b3c70a5747985679ac877d5d5, type: 3}
       propertyPath: m_ShadowCastingMode
       value: 0
