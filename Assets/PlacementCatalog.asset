@@ -1,0 +1,39 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 557fad9cd5199f84597d7f843249b956, type: 3}
+  m_Name: PlacementCatalog
+  m_EditorClassIdentifier: Assembly-CSharp::PlacementCatalog
+  objects:
+  - displayName: Гора
+    prefab: {fileID: 100000, guid: 05745b93bdd4bea0ca3d98ac48dfb08f, type: 3}
+    previewTexture: {fileID: 0}
+    scale: {x: 1, y: 1, z: 1}
+    sink: 0
+    category: Горы
+  - displayName: Утёс
+    prefab: {fileID: 100000, guid: e11471a62c9732c85b2f9c4b0c8be982, type: 3}
+    previewTexture: {fileID: 0}
+    scale: {x: 1, y: 1, z: 1}
+    sink: 0
+    category: Утёсы
+  - displayName: Камни 1
+    prefab: {fileID: 100000, guid: 200f1cfdc3ccb29089cab7784627f772, type: 3}
+    previewTexture: {fileID: 0}
+    scale: {x: 1, y: 1, z: 1}
+    sink: 0
+    category: Камни
+  - displayName: Камни 2
+    prefab: {fileID: 100000, guid: 967dee7f48fa3f0aeaec0bafecf60862, type: 3}
+    previewTexture: {fileID: 0}
+    scale: {x: 1, y: 1, z: 1}
+    sink: 0
+    category: Камни

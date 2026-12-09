@@ -98,6 +98,30 @@ public class TerrainAndHistoryTests
         Assert.That((bool)terrainAction.GetProperty("HasChanges").GetValue(action), Is.False);
     }
 
+    [Test]
+    public void PlacedObject_MarkAddsRootMarkerAndMeshCollider()
+    {
+        Type placedType = FindType("PlacedObject");
+        var sourcePrefab = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        UnityEngine.Object.DestroyImmediate(sourcePrefab.GetComponent<BoxCollider>());
+        var instance = UnityEngine.Object.Instantiate(sourcePrefab);
+        try
+        {
+            Type itemType = FindType("PlaceableObject");
+            object source = Activator.CreateInstance(itemType);
+            placedType.GetMethod("Mark").Invoke(null, new[] { instance, source });
+
+            Assert.That(instance.GetComponent(placedType), Is.Not.Null);
+            Assert.That(instance.GetComponent<MeshCollider>(), Is.Not.Null);
+            Assert.That(instance.GetComponent(placedType).GetType().GetField("source").GetValue(instance.GetComponent(placedType)), Is.EqualTo(source));
+        }
+        finally
+        {
+            UnityEngine.Object.DestroyImmediate(instance);
+            UnityEngine.Object.DestroyImmediate(sourcePrefab);
+        }
+    }
+
     private object RecordChange(float strength)
     {
         object action = Activator.CreateInstance(terrainAction);
