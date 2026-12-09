@@ -1493,8 +1493,13 @@ MonoBehaviour:
   placementIndicatorRadius: 0.5
   placementResourcesFolder: PlacementAsset
   placementPreviewSize: 128
+  placementScaleIsMultiplier: 1
+  placementSinkRelative: 1
+  placementSinkFraction: 0.08
   placementSampleGrid: 5
   placementSeatBlend: 0.65
+  placementYOffset: 0
+  placementDebugLog: 1
   rayDownAngle: 5
   laserColor: {r: 0, g: 1, b: 0.07855177, a: 1}
   digRingColor: {r: 1, g: 0.45, b: 0, a: 1}
@@ -1618,10 +1623,6 @@ MonoBehaviour:
   brushHintMinAboveTerrain: 0.6
   brushHintControllerOffset: {x: 0, y: 0.06, z: 0}
   maxDeformMetersPerSecond: 12
-  adaptiveStrokeRate: 1
-  deformTimeShare: 0.107
-  maxStrokeInterval: 0.0916
-  soilChangeThreshold: 0.00197
   reliefIntensity: 1
   weightSharpness: 3
   paintShapeBlend: 0.35
