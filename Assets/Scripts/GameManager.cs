@@ -1044,9 +1044,9 @@ public class GameManager : MonoBehaviour
         paintStrengthSlider = MakeSlider("PaintSlider", new Vector2(20, 269), new Vector2(410, 28), 0f, 2f, paintStrength);
         paintStrengthSlider.onValueChanged.AddListener(v => paintStrength = v);
 
-        reliefText = MakeText("Relief", "Рельеф", new Vector2(465, 330), new Vector2(180, 36), 27);
-        reliefValueText = MakeText("ReliefValue", "", new Vector2(678, 335), new Vector2(75, 30), 21);
-        reliefSlider = MakeSlider("ReliefSlider", new Vector2(465, 372), new Vector2(284, 28), 0f, 2f, reliefIntensity);
+        reliefText = MakeText("Relief", "Рельеф", new Vector2(465, 274), new Vector2(180, 36), 27);
+        reliefValueText = MakeText("ReliefValue", "", new Vector2(678, 278), new Vector2(75, 30), 21);
+        reliefSlider = MakeSlider("ReliefSlider", new Vector2(465, 314), new Vector2(284, 28), 0f, 2f, reliefIntensity);
         reliefSlider.onValueChanged.AddListener(v => reliefIntensity = v);
 
         autoPaintButton = MakeButton("AutoPaint", "Авто-текстура по высоте: ВЫКЛ", new Vector2(46, 340), new Vector2(356, 40));
@@ -1335,26 +1335,26 @@ public class GameManager : MonoBehaviour
         brushSizeText.gameObject.SetActive(terrain || paint);
         brushSizeSlider.gameObject.SetActive(terrain || paint);
         radiusValueText.gameObject.SetActive(terrain || paint);
-        brushSizeText.rectTransform.anchoredPosition = new Vector2(paint ? 465 : 48, paint ? -119 : -123);
-        brushSizeSlider.GetComponent<RectTransform>().anchoredPosition = new Vector2(paint ? 465 : 48, paint ? -173 : -174);
+        brushSizeText.rectTransform.anchoredPosition = new Vector2(paint ? 465 : 48, paint ? -110 : -118);
+        brushSizeSlider.GetComponent<RectTransform>().anchoredPosition = new Vector2(paint ? 465 : 48, paint ? -150 : -158);
         brushSizeSlider.GetComponent<RectTransform>().sizeDelta = new Vector2(paint ? 284 : 448, 28);
-        radiusValueText.rectTransform.anchoredPosition = new Vector2(paint ? 678 : 420, paint ? -124 : -128);
+        radiusValueText.rectTransform.anchoredPosition = new Vector2(paint ? 678 : 420, paint ? -114 : -122);
 
         strengthText.gameObject.SetActive(terrain);
-        strengthText.rectTransform.anchoredPosition = new Vector2(48, -243);
+        strengthText.rectTransform.anchoredPosition = new Vector2(48, -200);
         strengthSlider.gameObject.SetActive(terrain);
-        strengthSlider.GetComponent<RectTransform>().anchoredPosition = new Vector2(48, -294);
+        strengthSlider.GetComponent<RectTransform>().anchoredPosition = new Vector2(48, -240);
         strengthSlider.GetComponent<RectTransform>().sizeDelta = new Vector2(448, 28);
         strengthValueText.gameObject.SetActive(terrain);
         strengthValueText.rectTransform.anchoredPosition = new Vector2(420, -248);
 
         paintStrengthText.gameObject.SetActive(paint);
-        paintStrengthText.rectTransform.anchoredPosition = new Vector2(465, -244);
+        paintStrengthText.rectTransform.anchoredPosition = new Vector2(465, -192);
         paintStrengthSlider.gameObject.SetActive(paint);
-        paintStrengthSlider.GetComponent<RectTransform>().anchoredPosition = new Vector2(465, -295);
+        paintStrengthSlider.GetComponent<RectTransform>().anchoredPosition = new Vector2(465, -232);
         paintStrengthSlider.GetComponent<RectTransform>().sizeDelta = new Vector2(284, 28);
         paintValueText.gameObject.SetActive(paint);
-        paintValueText.rectTransform.anchoredPosition = new Vector2(678, -249);
+        paintValueText.rectTransform.anchoredPosition = new Vector2(678, -196);
         paintLayerText.gameObject.SetActive(paint);
 
         waterRateText.gameObject.SetActive(water);
