@@ -38,6 +38,19 @@ public class GameManager : MonoBehaviour
     public Vector3 placementScale = Vector3.one;
     public float placementSink = 1f;
     public float placementIndicatorRadius = 0.5f;
+    [Header("Каталог объектов")]
+    [Tooltip("Папка внутри Resources. PlacementAssets → Assets/Resources/PlacementAssets")]
+    public string placementResourcesFolder = "PlacementAssets";
+    [Range(64, 256)] public int placementPreviewSize = 128;
+
+    private readonly List<GameObject> placementCatalog = new();
+    private readonly List<Button> placementButtons = new();
+    private readonly List<Image> placementPreviews = new();
+    private readonly List<Texture2D> createdTextures = new();
+    private int placementIndex;
+    private int placementPage;
+    private Button previousObjectsButton, nextObjectsButton;
+    private TMP_Text placementNameText;
 
     // ========== Частицы ==========
     // Все настройки частиц — в компоненте ParticlePool на этом же объекте.
@@ -201,7 +214,7 @@ public class GameManager : MonoBehaviour
         if (materialLibrary == null || materialLibrary.profiles == null || materialLibrary.profiles.Count == 0)
             materialLibrary = MaterialProfileLibrary.CreateDefault();
 
-        if (!placementPrefab) placementPrefab = defaultPlacementPrefab = CreateDefaultPlacementPrefab();
+        LoadPlacementCatalog();
 
         CreateUI();
         if (uiRoot != null) uiRoot.SetActive(false);
@@ -300,6 +313,11 @@ public class GameManager : MonoBehaviour
         for (int i = 0; i < createdSprites.Count; i++)
             if (createdSprites[i]) Destroy(createdSprites[i]);
         createdSprites.Clear();
+
+        for (int i = 0; i < createdTextures.Count; i++)
+            if (createdTextures[i]) Destroy(createdTextures[i]);
+        createdTextures.Clear();
+
         if (defaultPlacementPrefab) Destroy(defaultPlacementPrefab);
     }
 
@@ -795,7 +813,97 @@ public class GameManager : MonoBehaviour
         rock.GetComponent<Renderer>().material.color = new Color(0.38f, 0.40f, 0.37f);
         return rock;
     }
+    void LoadPlacementCatalog()
+    {
+        placementCatalog.Clear();
 
+        if (!string.IsNullOrEmpty(placementResourcesFolder))
+        {
+            GameObject[] loaded = Resources.LoadAll<GameObject>(placementResourcesFolder);
+            if (loaded != null)
+                foreach (GameObject go in loaded)
+                    if (go != null) placementCatalog.Add(go);
+            placementCatalog.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
+        }
+
+        // Назначенный вручную префаб — первым, если его нет в папке
+        if (placementPrefab != null && !placementCatalog.Contains(placementPrefab))
+            placementCatalog.Insert(0, placementPrefab);
+
+        // Папка пуста — остаётся процедурный камень
+        if (placementCatalog.Count == 0)
+        {
+            if (!placementPrefab) placementPrefab = defaultPlacementPrefab = CreateDefaultPlacementPrefab();
+            if (placementPrefab) placementCatalog.Add(placementPrefab);
+        }
+
+        placementIndex = 0;
+        placementPage = 0;
+        if (placementCatalog.Count > 0) placementPrefab = placementCatalog[0];
+    }
+
+    Sprite CreatePrefabPreview(GameObject prefab, int size, int slot)
+    {
+        if (prefab == null) return null;
+
+        // Каждый слот в своей точке, чтобы инстансы не попадали в чужой кадр
+        Vector3 origin = new Vector3(slot * 200f, -5000f, 0f);
+        GameObject inst = Instantiate(prefab);
+        inst.SetActive(true);
+        inst.transform.position = origin;
+        inst.transform.rotation = Quaternion.identity;
+
+        Renderer[] rs = inst.GetComponentsInChildren<Renderer>(true);
+        if (rs.Length == 0) { Destroy(inst); return null; }
+        Bounds b = rs[0].bounds;
+        for (int i = 1; i < rs.Length; i++) b.Encapsulate(rs[i].bounds);
+        float radius = Mathf.Max(b.extents.magnitude, 0.01f);
+
+        GameObject camGo = new GameObject("PlacementPreviewCam");
+        Camera cam = camGo.AddComponent<Camera>();
+        cam.enabled = false;
+        cam.stereoTargetEye = StereoTargetEyeMask.None;   // важно для XR
+        cam.clearFlags = CameraClearFlags.SolidColor;
+        cam.backgroundColor = new Color(0f, 0f, 0f, 0f);
+        cam.fieldOfView = 35f;
+        cam.allowHDR = false;
+        cam.allowMSAA = false;
+
+        float dist = radius / Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad) * 1.2f;
+        cam.nearClipPlane = Mathf.Max(0.01f, dist - radius * 2f);
+        cam.farClipPlane = dist + radius * 2f;
+        Vector3 dir = new Vector3(-0.55f, -0.45f, 0.7f).normalized;
+        cam.transform.position = b.center - dir * dist;
+        cam.transform.rotation = Quaternion.LookRotation(dir, Vector3.up);
+
+        RenderTexture rt = RenderTexture.GetTemporary(
+            size, size, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+        RenderTexture prev = RenderTexture.active;
+        cam.targetTexture = rt;
+        cam.Render();
+
+        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        RenderTexture.active = rt;
+        tex.ReadPixels(new Rect(0f, 0f, size, size), 0, 0);
+        tex.Apply();
+        RenderTexture.active = prev;
+        cam.targetTexture = null;
+        RenderTexture.ReleaseTemporary(rt);
+
+        Destroy(camGo);
+        Destroy(inst);
+
+        createdTextures.Add(tex);
+        return Sprite.Create(tex, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f));
+    }
+
+    void SelectPlacement(int index)
+    {
+        if (index < 0 || index >= placementCatalog.Count) return;
+        placementIndex = index;
+        placementPrefab = placementCatalog[index];
+        UpdateUI();
+    }
     // =========================================================
     // ВОДА — фасад к WaterSystem
     // =========================================================
@@ -1065,11 +1173,50 @@ public class GameManager : MonoBehaviour
         paintButton = MakeModeButton("Paint", "Покраска", ToolMode.Paint, out paintUnderline);
         placementButton = MakeModeButton("Placement", "Объекты", ToolMode.Placement, out placementUnderline);
 
-        placementTitleText = MakeText("PlacementTitle", "Размещение объектов", new Vector2(48, 132), new Vector2(450, 42), 27);
-        placementTitleText.fontStyle = FontStyles.Bold;
-        placementHelpText = MakeText("PlacementHelp", defaultPlacementPrefab ? "Камень готов к размещению. Наведите на поверхность и нажмите Grip." : "Объект готов к размещению. Наведите на поверхность и нажмите Grip.", new Vector2(48, 204), new Vector2(440, 110), 21);
+        placementTitleText = MakeText("PlacementSection", "ВЫБЕРИТЕ ОБЪЕКТ", new Vector2(46, 105), new Vector2(350, 26), 16);
+        placementTitleText.color = AccentColor;
+        placementHelpText = MakeText("PlacementHelp", "Наведите на поверхность и нажмите Grip", new Vector2(46, 348), new Vector2(450, 26), 17);
         placementHelpText.color = MutedColor;
 
+        for (int i = 0; i < placementCatalog.Count; i++)
+        {
+            int index = i;
+            Button button = MakeButton("Object" + i, "", new Vector2(46 + (i % 4) * 91, 142 + ((i % 8) / 4) * 82), new Vector2(76, 68));
+            button.onClick.AddListener(() => SelectPlacement(index));
+
+            Image preview = MakeImage("Preview", button.transform, new Vector2(4, 4), new Vector2(68, 60), ButtonColor);
+            preview.raycastTarget = false;
+            preview.preserveAspect = true;
+
+            Sprite sprite = CreatePrefabPreview(placementCatalog[i], placementPreviewSize, i);
+            if (sprite != null)
+            {
+                createdSprites.Add(sprite);
+                preview.sprite = sprite;
+                preview.color = Color.white;
+            }
+            else
+            {
+                TMP_Text fallback = MakeText("ObjName" + i, placementCatalog[i].name, Vector2.zero, new Vector2(76, 68), 13);
+                fallback.transform.SetParent(button.transform, false);
+                fallback.rectTransform.anchorMin = Vector2.zero;
+                fallback.rectTransform.anchorMax = Vector2.one;
+                fallback.rectTransform.offsetMin = fallback.rectTransform.offsetMax = Vector2.zero;
+                fallback.alignment = TextAlignmentOptions.Center;
+            }
+
+            placementButtons.Add(button);
+            placementPreviews.Add(preview);
+        }
+
+
+        previousObjectsButton = MakeButton("PreviousObjects", "◀", new Vector2(307, 297), new Vector2(43, 32));
+        nextObjectsButton = MakeButton("NextObjects", "▶", new Vector2(358, 297), new Vector2(43, 32));
+        previousObjectsButton.onClick.AddListener(() => { placementPage = Mathf.Max(0, placementPage - 1); UpdateUI(); });
+        nextObjectsButton.onClick.AddListener(() => { placementPage = Mathf.Min((placementButtons.Count - 1) / 8, placementPage + 1); UpdateUI(); });
+
+        placementNameText = MakeText("SelectedObject", "", new Vector2(46, 300), new Vector2(250, 26), 18);
+        placementNameText.color = MutedColor;
         waterRateText = MakeText("WaterRate", "Скорость", new Vector2(48, 112), new Vector2(200, 36), 27);
         waterRateValueText = MakeText("WaterRateValue", "", new Vector2(400, 116), new Vector2(110, 30), 21);
         waterRateSlider = MakeSlider("WaterRateSlider", new Vector2(48, 160), new Vector2(448, 28), 1f, 80f, waterPourRate);
@@ -1347,7 +1494,7 @@ public class GameManager : MonoBehaviour
         strengthSlider.GetComponent<RectTransform>().anchoredPosition = new Vector2(48, -240);
         strengthSlider.GetComponent<RectTransform>().sizeDelta = new Vector2(448, 28);
         strengthValueText.gameObject.SetActive(terrain);
-        strengthValueText.rectTransform.anchoredPosition = new Vector2(420, -248);
+        strengthValueText.rectTransform.anchoredPosition = new Vector2(420, -210);
 
         paintStrengthText.gameObject.SetActive(paint);
         paintStrengthText.rectTransform.anchoredPosition = new Vector2(465, -192);
@@ -1370,8 +1517,32 @@ public class GameManager : MonoBehaviour
         previousLayersButton.interactable = layerPage > 0;
         nextLayersButton.interactable = (layerPage + 1) * 8 < layerButtons.Count;
 
-        placementTitleText.gameObject.SetActive(currentMode == ToolMode.Placement);
-        placementHelpText.gameObject.SetActive(currentMode == ToolMode.Placement);
+        bool placement = currentMode == ToolMode.Placement;
+        placementTitleText.gameObject.SetActive(placement);
+        placementHelpText.gameObject.SetActive(placement);
+        if (placementNameText) placementNameText.gameObject.SetActive(placement);
+
+        bool pagedObjects = placement && placementButtons.Count > 8;
+        if (previousObjectsButton)
+        {
+            previousObjectsButton.gameObject.SetActive(pagedObjects);
+            previousObjectsButton.interactable = placementPage > 0;
+        }
+        if (nextObjectsButton)
+        {
+            nextObjectsButton.gameObject.SetActive(pagedObjects);
+            nextObjectsButton.interactable = (placementPage + 1) * 8 < placementButtons.Count;
+        }
+
+        for (int i = 0; i < placementButtons.Count; i++)
+        {
+            placementButtons[i].gameObject.SetActive(placement && i / 8 == placementPage);
+            placementButtons[i].GetComponent<Image>().color = i == placementIndex ? AccentColor : TrackColor;
+        }
+
+        if (placementNameText && placementCatalog.Count > 0 &&
+            placementIndex >= 0 && placementIndex < placementCatalog.Count)
+            placementNameText.text = placementCatalog[placementIndex].name;
 
         bool hasWater = waterSystem != null && waterSystem.BodyCount > 0;
         removeLastWaterButton.interactable = hasWater;
