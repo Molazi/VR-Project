@@ -39,6 +39,40 @@ public class GameManager : MonoBehaviour
     public float placementSink = 1f;
     public float placementIndicatorRadius = 0.5f;
 
+    // ========== Выделение и перемещение объектов ==========
+    [Header("Выделение объектов")]
+    [Tooltip("Слой объектов для выбора. Если не задан, используется всё кроме слоя Terrain.")]
+    public LayerMask placedObjectLayer = -1;
+    [Tooltip("Цвет подсветки выделенного объекта.")]
+    public Color selectionColor = new Color(1f, 0.8f, 0.2f, 0.6f);
+
+    /// <summary>Текущий выделенный объект на сцене (null, если ничего не выбрано).</summary>
+    public GameObject SelectedPlacedObject => selectedPlacedObject;
+
+    private GameObject selectedPlacedObject;
+    private bool isHoldingObject;
+    private Vector3 grabOffset;
+    private Vector3 heldStartPosition;
+
+    private Renderer[] selectedRenderers;
+    private Material[][] selectedOriginalMaterials;
+    private Material selectionMaterial;
+
+    // ========== Каталог объектов (выбор модели) ==========
+    [Header("Каталог размещения")]
+    public PlacementCatalog placementCatalog;
+    [Tooltip("Текущий выбранный индекс в каталоге.")]
+    public int selectedObjectIndex = 0;
+
+    // Призрак (предпросмотр) объекта под лучом
+    private GameObject ghostObject;
+    private Material ghostMaterial;
+    private bool ghostActive = false;
+    private Quaternion ghostRotation = Quaternion.identity;
+    private bool placementUiDirty = true;
+    private GameObject invalidPreviewPrefab;
+    private GameObject ghostPrefab;
+
     // ========== Частицы ==========
     // Все настройки частиц — в компоненте ParticlePool на этом же объекте.
     private ParticlePool particles;
@@ -93,6 +127,7 @@ public class GameManager : MonoBehaviour
     private Button clearWaterButton;
     private Button removeLastWaterButton;
     private Button placementButton;
+    private Button removePlacementButton;
     private GameObject defaultPlacementPrefab;
     private readonly List<Button> layerButtons = new();
     private Button previousLayersButton, nextLayersButton;
@@ -102,6 +137,13 @@ public class GameManager : MonoBehaviour
     private GameObject infoCard, paintCard, paintParametersCard;
     private Image digUnderline, raiseUnderline, waterUnderline, paintUnderline, placementUnderline;
     private TMP_Text placementTitleText, placementHelpText;
+    private TMP_Text selectedObjectNameText;
+    private GameObject objectSelectionPanel;
+    private GameObject objectGridContent;
+    private readonly List<GameObject> objectCategoryButtons = new();
+    private readonly List<GameObject> objectItemButtons = new();
+    private string currentCategoryFilter = "Все";
+    private List<string> categoryList = new();
     private Sprite roundedUISprite;
     private Texture2D roundedUITexture;
     private Sprite handleSprite;
@@ -193,12 +235,37 @@ public class GameManager : MonoBehaviour
         if (materialLibrary == null || materialLibrary.profiles == null || materialLibrary.profiles.Count == 0)
             materialLibrary = MaterialProfileLibrary.CreateDefault();
 
-        if (!placementPrefab) placementPrefab = defaultPlacementPrefab = CreateDefaultPlacementPrefab();
+        DisableLegacyAffordanceProviders();
+
+        if (!placementPrefab) placementPrefab = CreateDefaultPlacementPrefab();
+        defaultPlacementPrefab = placementPrefab;
+
+        CreateGhostPreview();
 
         CreateUI();
         if (uiRoot != null) uiRoot.SetActive(false);
         CreateLaser();
         CreateBrushHint();
+    }
+
+    // Legacy XRI affordance samples can contain providers without a theme datum.
+    // They are visual feedback only and are not required by this scene's input flow.
+    void DisableLegacyAffordanceProviders()
+    {
+        int disabled = 0;
+        foreach (MonoBehaviour component in FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Include))
+        {
+            if (component == null || !component.enabled) continue;
+            string typeName = component.GetType().FullName;
+            if (typeName == null || !typeName.Contains("AffordanceSystem.State") ||
+                !typeName.Contains("AffordanceStateProvider")) continue;
+
+            component.enabled = false;
+            disabled++;
+        }
+
+        if (disabled > 0)
+            Debug.Log($"[XR] Отключено legacy affordance providers: {disabled}. Они не используются в сцене.");
     }
 
     // Конвертация высоты террейна в 200 м с сохранением мирового рельефа.
@@ -350,6 +417,90 @@ public class GameManager : MonoBehaviour
         obj.SetActive(false);
     }
 
+    // =========================================================
+    // ПРИЗРАК РАЗМЕЩЕНИЯ (предпросмотр объекта под лучом)
+    // =========================================================
+    void CreateGhostPreview()
+    {
+        ghostObject = new GameObject("PlacementGhost");
+        ghostObject.transform.SetParent(transform, false);
+        ghostObject.SetActive(false);
+
+        Shader shader = Shader.Find("Universal Render Pipeline/Lit");
+        if (shader == null) shader = Shader.Find("Sprites/Default");
+        ghostMaterial = new Material(shader);
+        ghostMaterial.color = new Color(0.2f, 0.8f, 1f, 0.45f);
+        ghostMaterial.renderQueue = 3000;
+    }
+
+    void ShowGhostPreview(Vector3 position, Quaternion rotation, PlaceableObject obj)
+    {
+        if (ghostObject == null || ghostMaterial == null) return;
+
+        if (obj == null || obj.prefab == null)
+        {
+            ghostObject.SetActive(false);
+            ghostActive = false;
+            return;
+        }
+        if (obj.prefab == invalidPreviewPrefab)
+        {
+            HideGhostPreview();
+            return;
+        }
+
+        Transform preview = ghostObject.transform.childCount > 0 ? ghostObject.transform.GetChild(0) : null;
+        if (preview == null || ghostPrefab != obj.prefab)
+        {
+            foreach (Transform child in ghostObject.transform) Destroy(child.gameObject);
+            GameObject previewObject;
+            try
+            {
+                previewObject = Instantiate(obj.prefab, ghostObject.transform);
+            }
+            catch (System.InvalidCastException)
+            {
+                Debug.LogError($"[Placement] Не удалось создать предпросмотр объекта '{obj.displayName}'. Проверьте prefab в PlacementCatalog.");
+                invalidPreviewPrefab = obj.prefab;
+                HideGhostPreview();
+                return;
+            }
+            preview = previewObject.transform;
+            preview.name = obj.prefab.name;
+            preview.gameObject.SetActive(true);
+            ghostPrefab = obj.prefab;
+            foreach (var collider in preview.GetComponentsInChildren<Collider>()) collider.enabled = false;
+            foreach (var renderer in preview.GetComponentsInChildren<Renderer>())
+            {
+                var materials = new Material[renderer.materials.Length];
+                for (int i = 0; i < materials.Length; i++) materials[i] = ghostMaterial;
+                renderer.materials = materials;
+            }
+        }
+        preview.localPosition = Vector3.zero;
+        preview.localRotation = Quaternion.identity;
+        preview.localScale = obj.scale;
+
+        ghostObject.transform.position = position;
+        ghostObject.transform.rotation = rotation;
+        ghostRotation = rotation;
+        ghostObject.SetActive(true);
+        ghostActive = true;
+    }
+
+    void HideGhostPreview()
+    {
+        if (ghostObject != null)
+            ghostObject.SetActive(false);
+        ghostActive = false;
+    }
+
+    void ResetGhostPreview()
+    {
+        ghostPrefab = null;
+        HideGhostPreview();
+    }
+
     void UpdateBrushHint(Vector3 brushCenter, bool brushVisible)
     {
         if (!brushHint) return;
@@ -432,9 +583,46 @@ public class GameManager : MonoBehaviour
             Transform controller = GetRightController();
             if (currentMode == ToolMode.Placement)
             {
-                if (just && controller != null) ExecuteAction(controller);
+                if (isHoldingObject)
+                {
+                    HideGhostPreview();
+                    UpdateObjectHold(controller);
+                    if (activateAction.action != null && activateAction.action.WasReleasedThisFrame())
+                        PlaceHeldObject();
+                }
+                else
+                {
+                    bool hitObject = TryGetPlacedObjectHit(controller, out RaycastHit objHit);
+                    if (just && controller != null)
+                    {
+                        if (hitObject)
+                        {
+                            var placed = objHit.collider.GetComponentInParent<PlacedObject>();
+                            if (placed != null)
+                            {
+                                SelectObject(placed.gameObject);
+                                heldStartPosition = selectedPlacedObject.transform.position;
+                                grabOffset = heldStartPosition - objHit.point;
+                                isHoldingObject = true;
+                            }
+                        }
+                        else
+                        {
+                            ExecuteAction(controller);
+                        }
+                    }
+                    else
+                    {
+                        UpdateGhostPreview(controller);
+                    }
+                }
             }
-            else if (currentMode == ToolMode.Water)
+            else
+            {
+                HideGhostPreview();
+            }
+
+            if (currentMode == ToolMode.Water)
             {
                 if (just) waterSystem.BeginSession();
                 if (grip && controller != null && TryGetTerrainHit(controller, out Vector3 wp))
@@ -480,6 +668,73 @@ public class GameManager : MonoBehaviour
         }
         point = default;
         return false;
+    }
+
+    // =========================================================
+    // ОБНОВЛЕНИЕ ПРИЗРАКА РАЗМЕЩЕНИЯ
+    // =========================================================
+    void UpdateGhostPreview(Transform controller)
+    {
+        if (controller == null)
+        {
+            HideGhostPreview();
+            return;
+        }
+
+        Vector3 dir = Quaternion.AngleAxis(rayDownAngle, controller.right) * controller.forward;
+        int mask = 1 << LayerMask.NameToLayer("Terrain");
+        if (mask == 0) mask = -1;
+
+        var obj = GetSelectedPlaceableObject();
+        if (obj == null || obj.prefab == null)
+        {
+            HideGhostPreview();
+            return;
+        }
+
+        if (Physics.Raycast(new Ray(controller.position, dir), out RaycastHit hit, maxDistance, mask)
+            && hit.collider.GetComponent<Terrain>())
+        {
+            // Выравниваем призрак по нормали поверхности, сохраняя ориентацию контроллера по горизонту
+            Quaternion rot = Quaternion.FromToRotation(Vector3.up, hit.normal) * Quaternion.LookRotation(controller.forward, hit.normal);
+            ShowGhostPreview(hit.point, rot, obj);
+        }
+        else
+        {
+            HideGhostPreview();
+        }
+    }
+
+    /// <summary>Вернуть выбранный объект из каталога или объект по умолчанию.</summary>
+    PlaceableObject GetSelectedPlaceableObject()
+    {
+        if (placementCatalog != null)
+        {
+            var obj = placementCatalog.Get(selectedObjectIndex);
+            if (obj != null && obj.prefab != null)
+            {
+                return obj;
+            }
+            Debug.LogWarning("[Placement] Каталог найден, но объект под индексом некорректен.");
+        }
+        else
+        {
+        }
+
+        // Fallback: объект по умолчанию, если каталог не назначен или в нём нет подходящего объекта.
+        if (defaultPlacementPrefab != null)
+        {
+            return new PlaceableObject
+            {
+                displayName = "Камень (по умолчанию)",
+                prefab = defaultPlacementPrefab,
+                scale = Vector3.one,
+                sink = 1f,
+                category = "Общее"
+            };
+        }
+        Debug.LogWarning("[Placement] Нет ни каталога, ни префаба по умолчанию!");
+        return null;
     }
 
     void HandleBrushButtons()
@@ -593,6 +848,14 @@ public class GameManager : MonoBehaviour
         {
             if (t.name == "RightHand Controller" || t.name == "Right Controller") { rightController = t; break; }
         }
+
+        // Fallback: если контроллер не найден, используем камеру как источник луча
+        if (rightController == null && Camera.main != null)
+        {
+            rightController = Camera.main.transform;
+            Debug.Log("[Placement] GetRightController: Fallback to Camera.main");
+        }
+
         return rightController;
     }
 
@@ -604,6 +867,7 @@ public class GameManager : MonoBehaviour
         {
             CompleteActiveActions();
             terrainStepAccum = 0f;
+            HideGhostPreview();
             UpdateMenuAnchor();
             uiRoot.SetActive(true);
         }
@@ -730,12 +994,19 @@ public class GameManager : MonoBehaviour
 
     void PlaceObject(Vector3 worldPos)
     {
-        if (!placementPrefab) { Debug.LogWarning("Назначьте Placement Prefab."); return; }
+        var obj = GetSelectedPlaceableObject();
+        if (obj == null || obj.prefab == null)
+        {
+            Debug.LogWarning("Не выбран объект для размещения в каталоге.");
+            return;
+        }
         CompleteActiveActions();
+        Quaternion placementRotation = ghostActive ? ghostRotation : Quaternion.identity;
+        HideGhostPreview();
 
-        GameObject instance = Instantiate(placementPrefab, worldPos, placementPrefab.transform.rotation);
+        GameObject instance = Instantiate(obj.prefab, worldPos, placementRotation);
         instance.SetActive(true);
-        instance.transform.localScale = placementScale;
+        instance.transform.localScale = obj.scale;
 
         Renderer[] renderers = instance.GetComponentsInChildren<Renderer>();
         if (renderers.Length > 0)
@@ -744,8 +1015,96 @@ public class GameManager : MonoBehaviour
             foreach (Renderer renderer in renderers) bounds.Encapsulate(renderer.bounds);
             instance.transform.position += Vector3.up * (worldPos.y - bounds.min.y);
         }
-        instance.transform.position += Vector3.down * placementSink;
-        actionHistory.Add(new PlacementAction(placementPrefab, instance));
+        instance.transform.position += Vector3.down * obj.sink;
+        PlacedObject.Mark(instance, obj);
+        actionHistory.Add(new PlacementAction(obj.prefab, instance, obj));
+    }
+
+    // =========================================================
+    // ВЫДЕЛЕНИЕ И ПЕРЕМЕЩЕНИЕ ОБЪЕКТОВ (Pick & Place)
+    // =========================================================
+
+    bool TryGetPlacedObjectHit(Transform ctrl, out RaycastHit hit)
+    {
+        hit = default;
+        if (ctrl == null) return false;
+
+        Vector3 dir = Quaternion.AngleAxis(rayDownAngle, ctrl.right) * ctrl.forward;
+        int mask = placedObjectLayer.value != 0 ? placedObjectLayer : ~(1 << LayerMask.NameToLayer("Terrain"));
+        if (Physics.Raycast(new Ray(ctrl.position, dir), out hit, maxDistance, mask))
+        {
+            if (hit.collider.GetComponent<Terrain>() != null)
+            {
+                hit = default;
+                return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    void SelectObject(GameObject obj)
+    {
+        DeselectObject();
+        selectedPlacedObject = obj;
+        selectedRenderers = obj.GetComponentsInChildren<Renderer>();
+        selectedOriginalMaterials = new Material[selectedRenderers.Length][];
+        selectionMaterial = new Material(Shader.Find("Universal Render Pipeline/Lit")) { color = selectionColor };
+        for (int i = 0; i < selectedRenderers.Length; i++)
+        {
+            var r = selectedRenderers[i];
+            selectedOriginalMaterials[i] = r.materials;
+            var mats = new Material[r.materials.Length];
+            for (int j = 0; j < mats.Length; j++) mats[j] = selectionMaterial;
+            r.materials = mats;
+        }
+        UpdateUI();
+    }
+
+    void DeselectObject()
+    {
+        if (selectedPlacedObject != null && selectedRenderers != null)
+        {
+            for (int i = 0; i < selectedRenderers.Length; i++)
+            {
+                if (selectedRenderers[i] != null && i < selectedOriginalMaterials.Length)
+                    selectedRenderers[i].materials = selectedOriginalMaterials[i];
+            }
+        }
+        selectedPlacedObject = null;
+        selectedRenderers = null;
+        selectedOriginalMaterials = null;
+        if (selectionMaterial != null)
+        {
+            Destroy(selectionMaterial);
+            selectionMaterial = null;
+        }
+        isHoldingObject = false;
+        UpdateUI();
+    }
+
+    void UpdateObjectHold(Transform ctrl)
+    {
+        if (selectedPlacedObject == null) return;
+        if (TryGetTerrainHit(ctrl, out Vector3 point))
+        {
+            selectedPlacedObject.transform.position = point + grabOffset;
+        }
+    }
+
+    void PlaceHeldObject()
+    {
+        if (selectedPlacedObject == null) return;
+        actionHistory.Add(new PlacementMoveAction(selectedPlacedObject, heldStartPosition, selectedPlacedObject.transform.position));
+        isHoldingObject = false;
+    }
+
+    void RemoveSelectedObject()
+    {
+        if (selectedPlacedObject == null) return;
+        actionHistory.Add(new PlacementRemoveAction(selectedPlacedObject));
+        Destroy(selectedPlacedObject);
+        DeselectObject();
     }
 
     GameObject CreateDefaultPlacementPrefab()
@@ -961,6 +1320,33 @@ public class GameManager : MonoBehaviour
         placementHelpText = MakeText("PlacementHelp", defaultPlacementPrefab ? "Камень готов к размещению. Наведите на поверхность и нажмите Grip." : "Объект готов к размещению. Наведите на поверхность и нажмите Grip.", new Vector2(48, 204), new Vector2(440, 110), 21);
         placementHelpText.color = MutedColor;
 
+        // ========== Выбор объекта из каталога ==========
+        selectedObjectNameText = MakeText("SelectedObjectName", "Объект: —", new Vector2(48, 330), new Vector2(400, 26), 18);
+        selectedObjectNameText.color = MutedColor;
+
+        removePlacementButton = MakeButton("RemovePlacement", "Удалить объект", new Vector2(48, 362), new Vector2(200, 42));
+        removePlacementButton.onClick.AddListener(RemoveSelectedObject);
+        removePlacementButton.gameObject.SetActive(false);
+
+        TMP_Text catLabel = MakeText("CatLabel", "КАТЕГОРИИ", new Vector2(48, 412), new Vector2(200, 20), 14);
+        catLabel.color = AccentColor;
+
+        objectSelectionPanel = new GameObject("ObjectSelection", typeof(RectTransform));
+        objectSelectionPanel.transform.SetParent(uiRoot.transform, false);
+        var selRect = objectSelectionPanel.GetComponent<RectTransform>();
+        selRect.anchorMin = selRect.anchorMax = selRect.pivot = new Vector2(0, 1);
+        selRect.anchoredPosition = new Vector2(48, -440);
+        selRect.sizeDelta = new Vector2(400, 80);
+
+        objectGridContent = new GameObject("ObjectGrid", typeof(RectTransform));
+        objectGridContent.transform.SetParent(objectSelectionPanel.transform, false);
+        var gridRect = objectGridContent.GetComponent<RectTransform>();
+        gridRect.anchorMin = gridRect.anchorMax = gridRect.pivot = new Vector2(0, 1);
+        gridRect.anchoredPosition = Vector2.zero;
+        gridRect.sizeDelta = new Vector2(400, 70);
+
+        BuildObjectSelectionUI();
+
         waterRateText = MakeText("WaterRate", "Скорость", new Vector2(48, 112), new Vector2(200, 36), 27);
         waterRateValueText = MakeText("WaterRateValue", "", new Vector2(400, 116), new Vector2(110, 30), 21);
         waterRateSlider = MakeSlider("WaterRateSlider", new Vector2(48, 160), new Vector2(448, 28), 1f, 80f, waterPourRate);
@@ -1001,6 +1387,146 @@ public class GameManager : MonoBehaviour
 
         AssignLayerRecursively(uiRoot, uiRoot.layer);
         UpdateUI();
+    }
+
+    // =========================================================
+    // UI ВЫБОРА ОБЪЕКТА ИЗ КАТАЛОГА
+    // =========================================================
+    void BuildObjectSelectionUI()
+    {
+        // Собираем уникальные категории
+        categoryList.Clear();
+        categoryList.Add("Все");
+        if (placementCatalog != null)
+        {
+            foreach (var obj in placementCatalog.objects)
+            {
+                if (!string.IsNullOrEmpty(obj.category) && !categoryList.Contains(obj.category))
+                    categoryList.Add(obj.category);
+            }
+        }
+
+        // Кнопки категорий (горизонтальная строка)
+        float catX = 0f;
+        for (int i = 0; i < categoryList.Count; i++)
+        {
+            string cat = categoryList[i];
+            bool isSelected = (cat == currentCategoryFilter);
+            Image btnGo = MakeImage("Cat_" + cat, objectGridContent.transform, new Vector2(catX, 0), new Vector2(70, 60), isSelected ? new Color32(38, 73, 60, 255) : ButtonColor);
+            btnGo.raycastTarget = true;
+            ApplyRounded(btnGo);
+            Button btn = btnGo.gameObject.AddComponent<Button>();
+            btn.targetGraphic = btnGo;
+            string catCopy = cat;
+            btn.onClick.AddListener(() => { currentCategoryFilter = catCopy; placementUiDirty = true; UpdateUI(); });
+
+            TMP_Text catText = MakeText("CatText_" + cat, cat, Vector2.zero, new Vector2(70, 60), 14);
+            catText.transform.SetParent(btnGo.transform, false);
+            catText.rectTransform.anchorMin = Vector2.zero;
+            catText.rectTransform.anchorMax = Vector2.one;
+            catText.rectTransform.offsetMin = Vector2.zero;
+            catText.rectTransform.offsetMax = Vector2.zero;
+            catText.alignment = TextAlignmentOptions.Center;
+            catText.color = Color.white;
+
+            objectCategoryButtons.Add(btnGo.gameObject);
+            catX += 78f;
+        }
+
+        // Сетка объектов (превью + имя)
+        RebuildObjectGrid();
+    }
+
+    void RebuildObjectGrid()
+    {
+        // Очищаем старые кнопки объектов
+        foreach (var go in objectItemButtons)
+            if (go != null) Destroy(go);
+        objectItemButtons.Clear();
+
+        foreach (Transform child in objectGridContent.transform)
+        {
+            if (child.name.StartsWith("Obj_")) Destroy(child.gameObject);
+        }
+
+        if (placementCatalog == null) return;
+
+        float objX = 0f;
+        float objY = 70f; // ниже кнопок категорий
+        int row = 0;
+        int col = 0;
+        int colsPerRow = 5;
+
+        for (int i = 0; i < placementCatalog.objects.Count; i++)
+        {
+            var obj = placementCatalog.objects[i];
+            if (currentCategoryFilter != "Все" && obj.category != currentCategoryFilter) continue;
+
+            Image btnGo = MakeImage("Obj_" + i, objectGridContent.transform, new Vector2(objX, objY), new Vector2(64, 64), ButtonColor);
+            btnGo.raycastTarget = true;
+            ApplyRounded(btnGo);
+            Button btn = btnGo.gameObject.AddComponent<Button>();
+            btn.targetGraphic = btnGo;
+            int idxCopy = i;
+            btn.onClick.AddListener(() =>
+            {
+                selectedObjectIndex = idxCopy;
+                ResetGhostPreview();
+                placementUiDirty = true;
+                UpdateUI();
+            });
+
+            // Превью
+            Image preview = MakeImage("Preview_" + i, btnGo.transform, new Vector2(2, 2), new Vector2(60, 48), ButtonColor);
+            preview.raycastTarget = false;
+            if (obj.previewTexture != null)
+            {
+                Sprite sprite = Sprite.Create(obj.previewTexture, new Rect(0, 0, obj.previewTexture.width, obj.previewTexture.height), new Vector2(0.5f, 0.5f));
+                preview.sprite = sprite;
+                preview.color = Color.white;
+            }
+
+            // Имя объекта
+            TMP_Text objName = MakeText("ObjName_" + i, obj.displayName.Length > 8 ? obj.displayName.Substring(0, 8) + "…" : obj.displayName, new Vector2(0, 52), new Vector2(64, 16), 12);
+            objName.transform.SetParent(btnGo.transform, false);
+            objName.alignment = TextAlignmentOptions.Center;
+            objName.color = Color.white;
+
+            objectItemButtons.Add(btnGo.gameObject);
+
+            col++;
+            if (col >= colsPerRow)
+            {
+                col = 0;
+                row++;
+                objX = 0f;
+                objY -= 78f;
+            }
+            else
+            {
+                objX += 72f;
+            }
+        }
+    }
+
+    void RefreshObjectSelectionUI()
+    {
+        if (selectedObjectNameText != null)
+        {
+            var obj = GetSelectedPlaceableObject();
+            selectedObjectNameText.text = obj != null ? $"Объект: {obj.displayName}" : "Объект: —";
+        }
+
+        // Подсветить выбранную категорию
+        for (int i = 0; i < objectCategoryButtons.Count; i++)
+        {
+            bool isSelected = (categoryList[i] == currentCategoryFilter);
+            var img = objectCategoryButtons[i].GetComponent<Image>();
+            if (img != null) img.color = isSelected ? new Color32(38, 73, 60, 255) : ButtonColor;
+        }
+
+        // Обновить выделение на кнопках объектов
+        RebuildObjectGrid();
     }
 
     void CreateRoundedUISprite()
@@ -1263,6 +1789,18 @@ public class GameManager : MonoBehaviour
 
         placementTitleText.gameObject.SetActive(currentMode == ToolMode.Placement);
         placementHelpText.gameObject.SetActive(currentMode == ToolMode.Placement);
+        selectedObjectNameText.gameObject.SetActive(currentMode == ToolMode.Placement);
+        if (objectSelectionPanel != null)
+            objectSelectionPanel.SetActive(currentMode == ToolMode.Placement);
+
+        if (currentMode == ToolMode.Placement && placementUiDirty)
+        {
+            RefreshObjectSelectionUI();
+            placementUiDirty = false;
+        }
+
+        if (removePlacementButton != null)
+            removePlacementButton.gameObject.SetActive(currentMode == ToolMode.Placement && selectedPlacedObject != null);
 
         bool hasWater = waterSystem != null && waterSystem.BodyCount > 0;
         removeLastWaterButton.interactable = hasWater;

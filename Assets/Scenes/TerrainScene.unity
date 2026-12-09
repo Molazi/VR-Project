@@ -1488,6 +1488,8 @@ MonoBehaviour:
   targetTerrain: {fileID: 0}
   materialLibraryAsset: {fileID: 0}
   placementPrefab: {fileID: 0}
+  placementCatalog: {fileID: 11400000, guid: 30345066c42d2874bba7905643f22553, type: 2}
+  selectedObjectIndex: 0
   placementScale: {x: 4, y: 4, z: 4}
   placementSink: 2
   placementIndicatorRadius: 0.5
