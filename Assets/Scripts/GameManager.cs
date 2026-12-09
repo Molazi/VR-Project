@@ -36,12 +36,17 @@ public class GameManager : MonoBehaviour
     // ========== Object Placement ==========
     public GameObject placementPrefab;
     public Vector3 placementScale = Vector3.one;
-    public float placementSink = 1f;
+    public float placementSink = 0.75f;
     public float placementIndicatorRadius = 0.5f;
     [Header("Каталог объектов")]
     [Tooltip("Папка внутри Resources. PlacementAssets → Assets/Resources/PlacementAssets")]
     public string placementResourcesFolder = "PlacementAssets";
     [Range(64, 256)] public int placementPreviewSize = 128;
+    [Header("Посадка на неровный террейн")]
+    [Tooltip("Сетка проб высоты по площади основания (n×n)")]
+    [Range(2, 9)] public int placementSampleGrid = 5;
+    [Tooltip("0 — сесть на высшую точку основания (без проникновения), 1 — на среднюю (плотнее к земле)")]
+    [Range(0f, 1f)] public float placementSeatBlend = 0.95f;
 
     private readonly List<GameObject> placementCatalog = new();
     private readonly List<Button> placementButtons = new();
@@ -786,10 +791,44 @@ public class GameManager : MonoBehaviour
         {
             Bounds bounds = renderers[0].bounds;
             foreach (Renderer renderer in renderers) bounds.Encapsulate(renderer.bounds);
-            instance.transform.position += Vector3.up * (worldPos.y - bounds.min.y);
+
+            float groundY = SampleFootprintGround(bounds, worldPos.y);
+            instance.transform.position += Vector3.up * (groundY - bounds.min.y);
         }
+
         instance.transform.position += Vector3.down * placementSink;
         actionHistory.Add(new PlacementAction(placementPrefab, instance));
+    }
+
+    // Высота посадки по всей площади основания. Берётся из heightmap,
+    // а не из коллайдера, поэтому актуальна сразу после деформации.
+    float SampleFootprintGround(Bounds bounds, float fallbackY)
+    {
+        Terrain t = targetTerrain;
+        if (t == null) return fallbackY;
+
+        float terrainY = t.transform.position.y;
+        int n = Mathf.Clamp(placementSampleGrid, 2, 9);
+        float maxY = float.NegativeInfinity;
+        float sum = 0f;
+        int count = 0;
+
+        for (int iz = 0; iz < n; iz++)
+        {
+            float z = Mathf.Lerp(bounds.min.z, bounds.max.z, iz / (float)(n - 1));
+            for (int ix = 0; ix < n; ix++)
+            {
+                float x = Mathf.Lerp(bounds.min.x, bounds.max.x, ix / (float)(n - 1));
+                float y = t.SampleHeight(new Vector3(x, 0f, z)) + terrainY;
+                if (y > maxY) maxY = y;
+                sum += y;
+                count++;
+            }
+        }
+
+        if (count == 0) return fallbackY;
+        float avg = sum / count;
+        return Mathf.Lerp(maxY, avg, Mathf.Clamp01(placementSeatBlend));
     }
 
     GameObject CreateDefaultPlacementPrefab()
