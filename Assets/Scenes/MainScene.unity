@@ -1472,7 +1472,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 6d3912869989bb0488aa1bb7654b500a, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::GameManager
-  waterMaterial: {fileID: 0}
+  waterMaterial: {fileID: 2100000, guid: d33946a7bc2bd1544860c9d8b58b86d8, type: 2}
   waterPourRate: 9
   uiStyle: {fileID: 11400000, guid: 7050a79898247f64ebad0ceb141b2177, type: 2}
   maxDistance: 100
@@ -1500,6 +1500,8 @@ MonoBehaviour:
   placementSeatBlend: 0.65
   placementYOffset: 0
   placementDebugLog: 1
+  placementOutlinePoints: 64
+  placementShowDimensions: 1
   rayDownAngle: 5
   laserColor: {r: 0, g: 1, b: 0.07855177, a: 1}
   digRingColor: {r: 1, g: 0.45, b: 0, a: 1}
