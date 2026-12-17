@@ -19,7 +19,7 @@ MonoBehaviour:
         \u0431\u0443\u0433\u043E\u0440\u043A\u0438."
       diffuseTexture: {fileID: 2800000, guid: 8d38408652a91a549ad06164ec9f74ca, type: 3}
       normalMapTexture: {fileID: 2800000, guid: 64a668b993f05a44d81dad3299580617, type: 3}
-      tileSize: {x: 10, y: 10}
+      tileSize: {x: 4, y: 4}
       tileOffset: {x: 0, y: 0}
       smoothness: 0.25
       metallic: 0
