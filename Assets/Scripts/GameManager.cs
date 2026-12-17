@@ -121,6 +121,7 @@ public class GameManager : MonoBehaviour
     private GameObject defaultPlacementPrefab;
     private readonly List<Button> layerButtons = new();
     private Button previousLayersButton, nextLayersButton;
+    private Image[] prevObjectsBars, nextObjectsBars, prevLayersBars, nextLayersBars;
     private int layerPage;
     private TMP_Text radiusValueText, strengthValueText, paintValueText;
     private TMP_Text toolNameText, toolDescriptionText, paintSectionText;
@@ -164,6 +165,24 @@ public class GameManager : MonoBehaviour
     private ToolMode lastHintMode = (ToolMode)(-1);
     private float lastHintBrush = float.NaN, lastHintStrength = float.NaN, lastHintPaint = float.NaN, lastHintWaterRate = float.NaN;
     private int lastHintLayer = int.MinValue;
+
+    // ========== Кэш высот индикаторов (№52) ==========
+    [Header("Кэш индикатора")]
+    [Tooltip("Шаг квантования центра кольца, м. Больше — чаще попадание в кэш")]
+    [Range(0.005f, 0.1f)] public float ringCacheStep = 0.02f;
+
+    private const int RingSegments = 48;
+    private readonly float[] ringHeights = new float[RingSegments];
+    private Vector2 ringCacheCenter = new Vector2(float.NaN, float.NaN);
+    private float ringCacheRadius = float.NaN;
+    private int ringCacheVersion = -1;
+
+    private readonly List<float> outlineHeights = new();
+    private Vector2 outlineCacheCenter = new Vector2(float.NaN, float.NaN);
+    private int outlineCacheVersion = -1;
+    private int outlineCacheCount = -1;
+
+    private int terrainVersion;
 
     private float[,] originalHeights;
     private float[,,] originalAlphamaps;
@@ -233,6 +252,7 @@ public class GameManager : MonoBehaviour
         currentTerrainData.size = new Vector3(currentTerrainData.size.x, target, currentTerrainData.size.z);
         currentTerrainData.SetHeights(0, 0, h);
         currentTerrainData.SyncHeightmap();
+        terrainVersion++;
     }
 
     Material ResolveWaterMaterial()
@@ -315,6 +335,7 @@ public class GameManager : MonoBehaviour
         currentTerrainData.SetHeights(0, 0, originalHeights);
         if (originalAlphamaps != null) currentTerrainData.SetAlphamaps(0, 0, originalAlphamaps);
         currentTerrainData.SyncHeightmap();
+        terrainVersion++;
     }
 
     void CreateLaser()
@@ -485,8 +506,8 @@ public class GameManager : MonoBehaviour
 
         if (!grip) CompleteActiveActions();
         if (uiActive && uiRoot != null) UpdateMenuAnchor();
-        if (undoAction.action != null && undoAction.action.WasPressedThisFrame()) actionHistory.Undo();
-        if (redoAction.action != null && redoAction.action.WasPressedThisFrame()) actionHistory.Redo();
+        if (undoAction.action != null && undoAction.action.WasPressedThisFrame()) { actionHistory.Undo(); terrainVersion++; }
+        if (redoAction.action != null && redoAction.action.WasPressedThisFrame()) { actionHistory.Redo(); terrainVersion++; }
         UpdateUI();
     }
 
@@ -564,6 +585,74 @@ public class GameManager : MonoBehaviour
         DrawBrushIndicator(hit.point);
     }
 
+    Vector2 QuantizeCenter(Vector3 c)
+    {
+        float inv = 1f / Mathf.Max(0.005f, ringCacheStep);
+        return new Vector2(Mathf.Round(c.x * inv) / inv, Mathf.Round(c.z * inv) / inv);
+    }
+
+    // Высоты кольца кэшируются: пересчёт только при сдвиге кисти,
+    // смене радиуса или изменении террейна (terrainVersion).
+    void DrawBrushIndicator(Vector3 center, float radius = -1f)
+    {
+        Terrain terrain = targetTerrain;
+        if (!terrain) { laserLine.enabled = false; return; }
+
+        const float heightOffset = 0.1f;
+
+        laserLine.enabled = true;
+        laserLine.useWorldSpace = true;
+        laserLine.loop = true;
+        laserLine.positionCount = RingSegments;
+        laserLine.widthMultiplier = 2f;
+
+        Color ringColor = currentMode switch
+        {
+            ToolMode.Dig => digRingColor,
+            ToolMode.Raise => raiseRingColor,
+            ToolMode.Paint => paintRingColor,
+            ToolMode.Water => new Color(0.2f, 0.6f, 1f),
+            ToolMode.Placement => new Color(1f, 0.8f, 0.2f),
+            _ => laserColor
+        };
+        laserLine.startColor = ringColor;
+        laserLine.endColor = ringColor;
+
+        float indicatorRadius = radius > 0f ? radius : brushSize;
+        float qRadius = Mathf.Round(indicatorRadius * 100f) / 100f;
+        Vector2 qCenter = QuantizeCenter(center);
+
+        bool cacheHit = ringCacheVersion == terrainVersion
+                        && qRadius == ringCacheRadius
+                        && qCenter == ringCacheCenter;
+
+        if (!cacheHit)
+        {
+            float terrainY = terrain.transform.position.y;
+            for (int i = 0; i < RingSegments; i++)
+            {
+                float angle = i / (float)RingSegments * Mathf.PI * 2f;
+                Vector3 p = new Vector3(qCenter.x + Mathf.Cos(angle) * qRadius, 0f, qCenter.y + Mathf.Sin(angle) * qRadius);
+                ringHeights[i] = terrain.SampleHeight(p) + terrainY + heightOffset;
+            }
+            ringCacheCenter = qCenter;
+            ringCacheRadius = qRadius;
+            ringCacheVersion = terrainVersion;
+        }
+
+        for (int i = 0; i < RingSegments; i++)
+        {
+            float angle = i / (float)RingSegments * Mathf.PI * 2f;
+            laserLine.SetPosition(i, new Vector3(
+                qCenter.x + Mathf.Cos(angle) * qRadius,
+                ringHeights[i],
+                qCenter.y + Mathf.Sin(angle) * qRadius));
+        }
+
+        UpdateBrushHint(center, true);
+    }
+
+    // Контур индикатора повторяет проекцию ассета на землю.
     void DrawPlacementIndicator(Vector3 center)
     {
         EnsurePlacementFootprint();
@@ -588,13 +677,34 @@ public class GameManager : MonoBehaviour
         laserLine.startColor = ringColor;
         laserLine.endColor = ringColor;
 
-        float terrainY = terrain.transform.position.y;
+        Vector2 qCenter = QuantizeCenter(center);
+        bool cacheHit = outlineCacheVersion == terrainVersion
+                        && outlineCacheCount == n
+                        && qCenter == outlineCacheCenter;
+
+        if (!cacheHit)
+        {
+            if (outlineHeights.Count != n)
+            {
+                outlineHeights.Clear();
+                for (int i = 0; i < n; i++) outlineHeights.Add(0f);
+            }
+            float terrainY = terrain.transform.position.y;
+            for (int i = 0; i < n; i++)
+            {
+                Vector2 o = placementFootprint[i];
+                Vector3 p = new Vector3(qCenter.x + o.x, 0f, qCenter.y + o.y);
+                outlineHeights[i] = terrain.SampleHeight(p) + terrainY + 0.1f;
+            }
+            outlineCacheCenter = qCenter;
+            outlineCacheVersion = terrainVersion;
+            outlineCacheCount = n;
+        }
+
         for (int i = 0; i < n; i++)
         {
             Vector2 o = placementFootprint[i];
-            Vector3 p = new Vector3(center.x + o.x, 0f, center.z + o.y);
-            p.y = terrain.SampleHeight(p) + terrainY + 0.1f;
-            laserLine.SetPosition(i, p);
+            laserLine.SetPosition(i, new Vector3(qCenter.x + o.x, outlineHeights[i], qCenter.y + o.y));
         }
 
         UpdateBrushHint(center, true);
@@ -606,6 +716,7 @@ public class GameManager : MonoBehaviour
         {
             placementFootprint.Clear();
             footprintPrefab = null;
+            outlineCacheVersion = -1;
             return;
         }
 
@@ -620,6 +731,7 @@ public class GameManager : MonoBehaviour
         placementFootprint.Clear();
         placementFootprintSize = Vector2.zero;
         placementAssetHeight = 0f;
+        outlineCacheVersion = -1;
 
         Vector3 origin = new Vector3(0f, -5000f, 0f);
         GameObject inst = Instantiate(placementPrefab, origin, placementPrefab.transform.rotation);
@@ -726,45 +838,6 @@ public class GameManager : MonoBehaviour
             hull.Add(src[Mathf.FloorToInt(i * (float)src.Count / max)]);
     }
 
-    void DrawBrushIndicator(Vector3 center, float radius = -1f)
-    {
-        Terrain terrain = targetTerrain;
-        if (!terrain) { laserLine.enabled = false; return; }
-
-        const int segments = 48;
-        const float heightOffset = 0.1f;
-
-        laserLine.enabled = true;
-        laserLine.useWorldSpace = true;
-        laserLine.loop = true;
-        laserLine.positionCount = segments;
-        laserLine.widthMultiplier = 2f;
-
-        Color ringColor = currentMode switch
-        {
-            ToolMode.Dig => digRingColor,
-            ToolMode.Raise => raiseRingColor,
-            ToolMode.Paint => paintRingColor,
-            ToolMode.Water => new Color(0.2f, 0.6f, 1f),
-            ToolMode.Placement => new Color(1f, 0.8f, 0.2f),
-            _ => laserColor
-        };
-        laserLine.startColor = ringColor;
-        laserLine.endColor = ringColor;
-
-        float indicatorRadius = radius > 0f ? radius : brushSize;
-        float terrainY = terrain.transform.position.y;
-        for (int i = 0; i < segments; i++)
-        {
-            float angle = i / (float)segments * Mathf.PI * 2f;
-            Vector3 position = new Vector3(center.x + Mathf.Cos(angle) * indicatorRadius, 0f, center.z + Mathf.Sin(angle) * indicatorRadius);
-            position.y = terrain.SampleHeight(position) + terrainY + heightOffset;
-            laserLine.SetPosition(i, position);
-        }
-
-        UpdateBrushHint(center, true);
-    }
-
     Transform GetRightController()
     {
         if (rightController && rightController.gameObject.activeInHierarchy &&
@@ -842,6 +915,7 @@ public class GameManager : MonoBehaviour
         if (exposeSoilOnDeform) ApplyDeformSoil(worldPos, signedStrength);
         else if (autoPaintByHeight) waterSystem?.NotifyTerrainChanged(AutoPaintByHeight(worldPos));
         waterSystem?.NotifyTerrainChanged(GetHeightmapRect(worldPos, DeformWorkRadius));
+        terrainVersion++;
     }
 
     RectInt GetHeightmapRect(Vector3 worldPos, float radiusMeters)
@@ -898,6 +972,7 @@ public class GameManager : MonoBehaviour
                             targetTerrain, bounds, oldAlphas, newAlphas, materialLibrary.profiles,
                             reliefIntensity, weightSharpness, paintShapeBlend);
                         if (hr.width > 0 && hr.height > 0) waterSystem?.NotifyTerrainChanged(hr);
+                        terrainVersion++;
                     });
                     if (particles != null) particles.EmitPaint(wp, LayerColor(paintLayer));
                     break;
@@ -1183,6 +1258,7 @@ public class GameManager : MonoBehaviour
     // =========================================================
     // ВОДА
     // =========================================================
+
     void ClearAllWater() => waterSystem.ClearAll();
     void RemoveLastWater() => waterSystem.RemoveLast();
 
@@ -1275,11 +1351,13 @@ public class GameManager : MonoBehaviour
     // =========================================================
     // UI
     // =========================================================
+
     static readonly Color PanelColor = new Color32(13, 21, 25, 255);
     static readonly Color ButtonColor = new Color32(37, 54, 57, 255);
     static readonly Color TrackColor = new Color32(61, 80, 80, 255);
     static readonly Color AccentColor = new Color32(112, 227, 177, 255);
     static readonly Color MutedColor = new Color32(174, 195, 188, 255);
+    static readonly Color ChevronOffColor = new Color32(86, 104, 100, 255);
 
     void CreateUI()
     {
@@ -1355,7 +1433,6 @@ public class GameManager : MonoBehaviour
         autoPaintButton = MakeButton("AutoPaint", "Авто-текстура по высоте: ВЫКЛ", new Vector2(46, 340), new Vector2(356, 40));
         autoPaintButton.onClick.AddListener(() => { autoPaintByHeight = !autoPaintByHeight; UpdateUI(); });
         autoPaintLabel = autoPaintButton.GetComponentInChildren<TMP_Text>();
-
         if (autoPaintLabel) autoPaintLabel.fontSize = 20;
 
         exposeSoilButton = MakeButton("ExposeSoil", "Вскопанная земля: ВКЛ", new Vector2(48, 340), new Vector2(456, 50));
@@ -1368,6 +1445,7 @@ public class GameManager : MonoBehaviour
         paintButton = MakeModeButton("Paint", "Покраска", ToolMode.Paint, out paintUnderline);
         placementButton = MakeModeButton("Placement", "Объекты", ToolMode.Placement, out placementUnderline);
 
+        // --- вкладка размещения ---
         placementTitleText = MakeText("PlacementSection", "ВЫБЕРИТЕ ОБЪЕКТ", new Vector2(46, 105), new Vector2(350, 26), 16);
         placementTitleText.color = AccentColor;
         placementHelpText = MakeText("PlacementHelp", "Наведите на поверхность и нажмите Grip", new Vector2(46, 348), new Vector2(450, 26), 17);
@@ -1403,14 +1481,15 @@ public class GameManager : MonoBehaviour
             placementButtons.Add(button);
         }
 
-        previousObjectsButton = MakeButton("PreviousObjects", "◀", new Vector2(307, 323), new Vector2(43, 42));
-        nextObjectsButton = MakeButton("NextObjects", "▶", new Vector2(358, 323), new Vector2(43, 42));
+        previousObjectsButton = MakeChevronButton("PreviousObjects", new Vector2(420, 296), new Vector2(43, 36), true, out prevObjectsBars);
+        nextObjectsButton = MakeChevronButton("NextObjects", new Vector2(470, 296), new Vector2(43, 36), false, out nextObjectsBars);
         previousObjectsButton.onClick.AddListener(() => { placementPage = Mathf.Max(0, placementPage - 1); UpdateUI(); });
         nextObjectsButton.onClick.AddListener(() => { placementPage = Mathf.Min((placementButtons.Count - 1) / 8, placementPage + 1); UpdateUI(); });
 
-        placementNameText = MakeText("SelectedObject", "", new Vector2(46, 329), new Vector2(250, 26), 18);
+        placementNameText = MakeText("SelectedObject", "", new Vector2(46, 300), new Vector2(330, 26), 18);
         placementNameText.color = MutedColor;
 
+        // --- вкладка воды ---
         waterRateText = MakeText("WaterRate", "Скорость", new Vector2(48, 112), new Vector2(200, 36), 27);
         waterRateValueText = MakeText("WaterRateValue", "", new Vector2(400, 116), new Vector2(110, 30), 21);
         waterRateSlider = MakeSlider("WaterRateSlider", new Vector2(48, 160), new Vector2(448, 28), 1f, 80f, waterPourRate);
@@ -1421,6 +1500,7 @@ public class GameManager : MonoBehaviour
         clearWaterButton = MakeButton("ClearWater", "Удалить всю воду", new Vector2(48, 292), new Vector2(456, 62));
         clearWaterButton.onClick.AddListener(ClearAllWater);
 
+        // --- слои покрытий ---
         TerrainLayer[] layers = targetTerrain && targetTerrain.terrainData ? targetTerrain.terrainData.terrainLayers : System.Array.Empty<TerrainLayer>();
         for (int i = 0; i < layers.Length; i++)
         {
@@ -1441,8 +1521,8 @@ public class GameManager : MonoBehaviour
             layerButtons.Add(button);
         }
 
-        previousLayersButton = MakeButton("PreviousLayers", "◀", new Vector2(307, 297), new Vector2(43, 32));
-        nextLayersButton = MakeButton("NextLayers", "▶", new Vector2(358, 297), new Vector2(43, 32));
+        previousLayersButton = MakeChevronButton("PreviousLayers", new Vector2(307, 297), new Vector2(43, 32), true, out prevLayersBars);
+        nextLayersButton = MakeChevronButton("NextLayers", new Vector2(358, 297), new Vector2(43, 32), false, out nextLayersBars);
         previousLayersButton.onClick.AddListener(() => { layerPage = Mathf.Max(0, layerPage - 1); UpdateUI(); });
         nextLayersButton.onClick.AddListener(() => { layerPage = Mathf.Min((layerButtons.Count - 1) / 8, layerPage + 1); UpdateUI(); });
 
@@ -1534,6 +1614,42 @@ public class GameManager : MonoBehaviour
         text.rectTransform.offsetMin = text.rectTransform.offsetMax = Vector2.zero;
         text.alignment = TextAlignmentOptions.Center;
         return button;
+    }
+
+    // Шеврон рисуется геометрией: глифы ◀/▶ отсутствуют во многих TMP-шрифтах.
+    Button MakeChevronButton(string name, Vector2 position, Vector2 size, bool pointLeft, out Image[] bars)
+    {
+        Button button = MakeButton(name, "", position, size);
+        bars = new Image[2];
+
+        const float len = 13f, thick = 3f;
+        float tipX = pointLeft ? -4f : 4f;
+        float a1 = pointLeft ? 45f : 135f;
+        float a2 = pointLeft ? -45f : 225f;
+
+        for (int i = 0; i < 2; i++)
+        {
+            Image bar = MakeImage(name + "Bar" + i, button.transform, Vector2.zero, new Vector2(len, thick), AccentColor);
+            bar.raycastTarget = false;
+            RectTransform r = bar.rectTransform;
+            r.anchorMin = r.anchorMax = new Vector2(0.5f, 0.5f);
+            r.pivot = new Vector2(0f, 0.5f);
+            r.anchoredPosition = new Vector2(tipX, 0f);
+            r.localRotation = Quaternion.Euler(0f, 0f, i == 0 ? a1 : a2);
+            bars[i] = bar;
+        }
+        return button;
+    }
+
+    void SetChevronState(Button button, Image[] bars, bool visible, bool interactable)
+    {
+        if (button == null) return;
+        button.gameObject.SetActive(visible);
+        button.interactable = interactable;
+        if (bars == null) return;
+        Color c = interactable ? AccentColor : ChevronOffColor;
+        for (int i = 0; i < bars.Length; i++)
+            if (bars[i]) bars[i].color = c;
     }
 
     void SetButtonColors(Button button, Color normal)
@@ -1707,26 +1823,17 @@ public class GameManager : MonoBehaviour
         clearWaterButton.gameObject.SetActive(water);
 
         bool pagedLayers = paint && layerButtons.Count > 8;
-        previousLayersButton.gameObject.SetActive(pagedLayers);
-        nextLayersButton.gameObject.SetActive(pagedLayers);
-        previousLayersButton.interactable = layerPage > 0;
-        nextLayersButton.interactable = (layerPage + 1) * 8 < layerButtons.Count;
+        SetChevronState(previousLayersButton, prevLayersBars, pagedLayers, layerPage > 0);
+        SetChevronState(nextLayersButton, nextLayersBars, pagedLayers, (layerPage + 1) * 8 < layerButtons.Count);
 
         placementTitleText.gameObject.SetActive(placement);
         placementHelpText.gameObject.SetActive(placement);
         if (placementNameText) placementNameText.gameObject.SetActive(placement);
 
         bool pagedObjects = placement && placementButtons.Count > 8;
-        if (previousObjectsButton)
-        {
-            previousObjectsButton.gameObject.SetActive(pagedObjects);
-            previousObjectsButton.interactable = placementPage > 0;
-        }
-        if (nextObjectsButton)
-        {
-            nextObjectsButton.gameObject.SetActive(pagedObjects);
-            nextObjectsButton.interactable = (placementPage + 1) * 8 < placementButtons.Count;
-        }
+        SetChevronState(previousObjectsButton, prevObjectsBars, pagedObjects, placementPage > 0);
+        SetChevronState(nextObjectsButton, nextObjectsBars, pagedObjects, (placementPage + 1) * 8 < placementButtons.Count);
+
         for (int i = 0; i < placementButtons.Count; i++)
         {
             placementButtons[i].gameObject.SetActive(placement && i / 8 == placementPage);
