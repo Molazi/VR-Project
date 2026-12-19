@@ -7,6 +7,8 @@ using UnityEngine.XR.Interaction.Toolkit.UI;
 
 public class GameManager : MonoBehaviour
 {
+    public enum CollisionMode { Auto, MeshConvex, MeshExact, BoxOnly, None }
+
     // ========== Water ==========
     [Header("Water")]
     public Material waterMaterial;
@@ -52,6 +54,29 @@ public class GameManager : MonoBehaviour
     public float placementYOffset = 0f;
     public bool placementDebugLog = false;
 
+    [Header("Коллизия ассетов")]
+    [Tooltip("Auto — невыпуклая для статики, выпуклая при наличии Rigidbody")]
+    public CollisionMode placementCollision = CollisionMode.Auto;
+    [Tooltip("Порог вершин для выпуклой готовки. Выше — точная невыпуклая")]
+    public int convexVertexBudget = 20000;
+    [Tooltip("Игнорировать коллайдеры из префаба и строить свои")]
+    public bool collisionForceRebuild = false;
+    [Tooltip("Логировать тип коллизии и её габариты против габаритов меша")]
+    public bool collisionDebugLog = false;
+    [Tooltip("Переводить размещённые объекты и призрак на отдельный слой, чтобы луч их не ловил")]
+    public bool placementForceLayer = true;
+    public string placementLayerName = "Default";
+
+    [Header("Поворот и предпросмотр")]
+    [Range(0f, 360f)] public float placementYaw = 0f;
+    public float placementYawStep = 15f;
+    public bool placementGhost = true;
+    [Range(0.05f, 0.9f)] public float ghostAlpha = 0.35f;
+    public Color ghostTint = new Color32(112, 227, 177, 255);
+    public InputActionProperty rotateLeftAction;
+    public InputActionProperty rotateRightAction;
+    private float rotateLeftNextTime, rotateRightNextTime;
+
     [Header("Индикатор габарита")]
     [Range(12, 128)] public int placementOutlinePoints = 64;
     public bool placementShowDimensions = true;
@@ -70,8 +95,22 @@ public class GameManager : MonoBehaviour
     private int placementIndex;
     private int placementPage;
     private Button previousObjectsButton, nextObjectsButton;
+    private Image[] prevObjectsBars, nextObjectsBars, prevLayersBars, nextLayersBars;
     private TMP_Text placementNameText;
+    private Slider placementYawSlider;
+    private TMP_Text placementRotateLabel, placementYawValue;
+    private Button placementYawReset;
     private static readonly List<Vector3> placementVtx = new List<Vector3>(8192);
+
+    private GameObject ghostInstance;
+    private GameObject ghostSource;
+    private Vector3 ghostScale = new Vector3(float.NaN, 0f, 0f);
+    private float ghostYawCached = float.NaN;
+    private float ghostBottomOffset;
+    private Vector3 ghostBoundsSize;
+    private Vector2 ghostCenterXZ;
+    private readonly List<Material> ghostMaterials = new();
+    private Material ghostTemplate;
 
     // ========== Частицы ==========
     private ParticlePool particles;
@@ -116,18 +155,19 @@ public class GameManager : MonoBehaviour
     private bool uiActive = false;
     private TMP_Text strengthText, brushSizeText, paintLayerText, paintStrengthText;
     private Button digButton, raiseButton, paintButton, waterButton, placementButton;
+    private Image[] modeImages;
     private Slider strengthSlider, brushSizeSlider, paintStrengthSlider;
     private Button clearWaterButton, removeLastWaterButton;
     private GameObject defaultPlacementPrefab;
     private readonly List<Button> layerButtons = new();
+    private readonly List<Image> layerButtonImages = new();
     private Button previousLayersButton, nextLayersButton;
-    private Image[] prevObjectsBars, nextObjectsBars, prevLayersBars, nextLayersBars;
     private int layerPage;
     private TMP_Text radiusValueText, strengthValueText, paintValueText;
     private TMP_Text toolNameText, toolDescriptionText, paintSectionText;
     private GameObject infoCard, paintCard, paintParametersCard;
     private Image digUnderline, raiseUnderline, waterUnderline, paintUnderline, placementUnderline;
-    private TMP_Text placementTitleText, placementHelpText;
+    private TMP_Text placementTitleText;
     private Sprite roundedUISprite, handleSprite;
     private Texture2D roundedUITexture, handleTexture;
     private readonly List<Sprite> createdSprites = new();
@@ -138,6 +178,7 @@ public class GameManager : MonoBehaviour
     private TMP_Text reliefText, reliefValueText;
     private Button autoPaintButton, exposeSoilButton;
     private TMP_Text autoPaintLabel, exposeSoilLabel;
+    private Image autoPaintImage, exposeSoilImage;
 
     [Header("Menu on Left Controller")]
     public Transform leftMenuAnchor;
@@ -148,6 +189,9 @@ public class GameManager : MonoBehaviour
     [Header("Menu Fallback")]
     public float uiDistance = 1.8f;
     public Vector3 uiScale = new Vector3(0.004f, 0.004f, 0.004f);
+
+    [Header("Подсказка")]
+    public bool hideHintWhenMenuOpen = true;
 
     private LineRenderer laserLine;
     private Transform rightController;
@@ -164,25 +208,8 @@ public class GameManager : MonoBehaviour
     private string lastHintText = "";
     private ToolMode lastHintMode = (ToolMode)(-1);
     private float lastHintBrush = float.NaN, lastHintStrength = float.NaN, lastHintPaint = float.NaN, lastHintWaterRate = float.NaN;
+    private float lastHintYaw = float.NaN;
     private int lastHintLayer = int.MinValue;
-
-    // ========== Кэш высот индикаторов (№52) ==========
-    [Header("Кэш индикатора")]
-    [Tooltip("Шаг квантования центра кольца, м. Больше — чаще попадание в кэш")]
-    [Range(0.005f, 0.1f)] public float ringCacheStep = 0.02f;
-
-    private const int RingSegments = 48;
-    private readonly float[] ringHeights = new float[RingSegments];
-    private Vector2 ringCacheCenter = new Vector2(float.NaN, float.NaN);
-    private float ringCacheRadius = float.NaN;
-    private int ringCacheVersion = -1;
-
-    private readonly List<float> outlineHeights = new();
-    private Vector2 outlineCacheCenter = new Vector2(float.NaN, float.NaN);
-    private int outlineCacheVersion = -1;
-    private int outlineCacheCount = -1;
-
-    private int terrainVersion;
 
     private float[,] originalHeights;
     private float[,,] originalAlphamaps;
@@ -209,6 +236,13 @@ public class GameManager : MonoBehaviour
     [Range(0.05f, 1f)] public float soilBlend = 0.45f;
 
     float DeformWorkRadius => exposeSoilOnDeform ? brushSize * soilHaloMultiplier : brushSize;
+
+    Vector3 PlacementScale() => placementScaleIsMultiplier
+        ? Vector3.Scale(placementPrefab.transform.localScale, placementScale)
+        : placementScale;
+
+    Quaternion PlacementRotation() =>
+        Quaternion.Euler(0f, placementYaw, 0f) * placementPrefab.transform.rotation;
 
     void Awake()
     {
@@ -252,7 +286,6 @@ public class GameManager : MonoBehaviour
         currentTerrainData.size = new Vector3(currentTerrainData.size.x, target, currentTerrainData.size.z);
         currentTerrainData.SetHeights(0, 0, h);
         currentTerrainData.SyncHeightmap();
-        terrainVersion++;
     }
 
     Material ResolveWaterMaterial()
@@ -315,6 +348,8 @@ public class GameManager : MonoBehaviour
     void OnDestroy()
     {
         ResetTerrainToOriginal();
+        DestroyGhost();
+        if (ghostTemplate) Destroy(ghostTemplate);
         if (uiRoot) Destroy(uiRoot);
         if (roundedUISprite) Destroy(roundedUISprite);
         if (roundedUITexture) Destroy(roundedUITexture);
@@ -335,7 +370,6 @@ public class GameManager : MonoBehaviour
         currentTerrainData.SetHeights(0, 0, originalHeights);
         if (originalAlphamaps != null) currentTerrainData.SetAlphamaps(0, 0, originalAlphamaps);
         currentTerrainData.SyncHeightmap();
-        terrainVersion++;
     }
 
     void CreateLaser()
@@ -386,14 +420,16 @@ public class GameManager : MonoBehaviour
     void UpdateBrushHint(Vector3 brushCenter, bool brushVisible)
     {
         if (!brushHint) return;
-        brushHint.gameObject.SetActive(showBrushHint);
-        if (!showBrushHint) return;
+        bool show = showBrushHint && !(hideHintWhenMenuOpen && uiActive);
+        brushHint.gameObject.SetActive(show);
+        if (!show) return;
 
         bool changed = currentMode != lastHintMode ||
                        !Mathf.Approximately(brushSize, lastHintBrush) ||
                        !Mathf.Approximately(strength, lastHintStrength) ||
                        !Mathf.Approximately(paintStrength, lastHintPaint) ||
                        !Mathf.Approximately(waterPourRate, lastHintWaterRate) ||
+                       !Mathf.Approximately(placementYaw, lastHintYaw) ||
                        paintLayer != lastHintLayer ||
                        placementIndex != lastHintPlacement;
 
@@ -439,6 +475,7 @@ public class GameManager : MonoBehaviour
         lastHintStrength = strength;
         lastHintPaint = paintStrength;
         lastHintWaterRate = waterPourRate;
+        lastHintYaw = placementYaw;
         lastHintLayer = paintLayer;
         lastHintPlacement = placementIndex;
     }
@@ -446,9 +483,10 @@ public class GameManager : MonoBehaviour
     string PlacementHintText()
     {
         string name = placementPrefab ? placementPrefab.name : "объект";
+        string yaw = Mathf.RoundToInt(placementYaw) + "°";
         if (!placementShowDimensions || placementFootprintSize.x <= 0f)
-            return "Размещение  •  " + name + "  •  Нажмите для установки";
-        return "Размещение  •  " + name + "  •  " +
+            return "Размещение  •  " + name + "  •  " + yaw;
+        return "Размещение  •  " + name + "  •  " + yaw + "  •  " +
                placementFootprintSize.x.ToString("F1") + " × " +
                placementFootprintSize.y.ToString("F1") + " × " +
                placementAssetHeight.ToString("F1") + " м";
@@ -506,8 +544,8 @@ public class GameManager : MonoBehaviour
 
         if (!grip) CompleteActiveActions();
         if (uiActive && uiRoot != null) UpdateMenuAnchor();
-        if (undoAction.action != null && undoAction.action.WasPressedThisFrame()) { actionHistory.Undo(); terrainVersion++; }
-        if (redoAction.action != null && redoAction.action.WasPressedThisFrame()) { actionHistory.Redo(); terrainVersion++; }
+        if (undoAction.action != null && undoAction.action.WasPressedThisFrame()) actionHistory.Undo();
+        if (redoAction.action != null && redoAction.action.WasPressedThisFrame()) actionHistory.Redo();
         UpdateUI();
     }
 
@@ -530,8 +568,21 @@ public class GameManager : MonoBehaviour
     {
         if (ApplyBrushButton(brushBiggerAction, ref brushBiggerNextTime)) ChangeBrushSize(brushButtonStep);
         if (ApplyBrushButton(brushSmallerAction, ref brushSmallerNextTime)) ChangeBrushSize(-brushButtonStep);
-        if (ApplyBrushButton(strengthUpAction, ref strengthUpNextTime)) ChangeStrength(strengthButtonStep);
-        if (ApplyBrushButton(strengthDownAction, ref strengthDownNextTime)) ChangeStrength(-strengthButtonStep);
+
+        // В режиме размещения кнопки силы крутят ассет — ползунок в VR неудобен.
+        if (currentMode == ToolMode.Placement)
+        {
+            if (ApplyBrushButton(strengthUpAction, ref strengthUpNextTime)) ChangeYaw(placementYawStep);
+            if (ApplyBrushButton(strengthDownAction, ref strengthDownNextTime)) ChangeYaw(-placementYawStep);
+        }
+        else
+        {
+            if (ApplyBrushButton(strengthUpAction, ref strengthUpNextTime)) ChangeStrength(strengthButtonStep);
+            if (ApplyBrushButton(strengthDownAction, ref strengthDownNextTime)) ChangeStrength(-strengthButtonStep);
+        }
+
+        if (ApplyBrushButton(rotateLeftAction, ref rotateLeftNextTime)) ChangeYaw(-placementYawStep);
+        if (ApplyBrushButton(rotateRightAction, ref rotateRightNextTime)) ChangeYaw(placementYawStep);
     }
 
     bool ApplyBrushButton(InputActionProperty property, ref float nextTime)
@@ -562,11 +613,33 @@ public class GameManager : MonoBehaviour
         }
     }
 
+    void ChangeYaw(float delta)
+    {
+        placementYaw = Mathf.Repeat(placementYaw + delta, 360f);
+        if (placementYawSlider) placementYawSlider.SetValueWithoutNotify(placementYaw);
+    }
+
     void UpdateLaser(bool pressed)
     {
         if (!laserLine) return;
+
+        // Меню открыто — кольцо и призрак убираем: они рисуются поверх UI и мешают.
+        if (uiActive)
+        {
+            laserLine.enabled = false;
+            UpdateGhost(Vector3.zero, false);
+            UpdateBrushHint(Vector3.zero, false);
+            return;
+        }
+
         Transform controller = GetRightController();
-        if (!controller) { laserLine.enabled = false; UpdateBrushHint(Vector3.zero, false); return; }
+        if (!controller)
+        {
+            laserLine.enabled = false;
+            UpdateGhost(Vector3.zero, false);
+            UpdateBrushHint(Vector3.zero, false);
+            return;
+        }
 
         Vector3 direction = Quaternion.AngleAxis(rayDownAngle, controller.right) * controller.forward;
         Ray ray = new Ray(controller.position, direction);
@@ -576,83 +649,28 @@ public class GameManager : MonoBehaviour
         if (!Physics.Raycast(ray, out RaycastHit hit, maxDistance, mask))
         {
             laserLine.enabled = false;
+            UpdateGhost(Vector3.zero, false);
             UpdateBrushHint(Vector3.zero, false);
             return;
         }
 
-        if (currentMode == ToolMode.Water) { DrawBrushIndicator(hit.point, 0.6f); return; }
-        if (currentMode == ToolMode.Placement) { DrawPlacementIndicator(hit.point); return; }
+        if (currentMode == ToolMode.Water)
+        {
+            UpdateGhost(Vector3.zero, false);
+            DrawBrushIndicator(hit.point, 0.6f);
+            return;
+        }
+        if (currentMode == ToolMode.Placement)
+        {
+            DrawPlacementIndicator(hit.point);
+            UpdateGhost(hit.point, true);
+            return;
+        }
+
+        UpdateGhost(Vector3.zero, false);
         DrawBrushIndicator(hit.point);
     }
 
-    Vector2 QuantizeCenter(Vector3 c)
-    {
-        float inv = 1f / Mathf.Max(0.005f, ringCacheStep);
-        return new Vector2(Mathf.Round(c.x * inv) / inv, Mathf.Round(c.z * inv) / inv);
-    }
-
-    // Высоты кольца кэшируются: пересчёт только при сдвиге кисти,
-    // смене радиуса или изменении террейна (terrainVersion).
-    void DrawBrushIndicator(Vector3 center, float radius = -1f)
-    {
-        Terrain terrain = targetTerrain;
-        if (!terrain) { laserLine.enabled = false; return; }
-
-        const float heightOffset = 0.1f;
-
-        laserLine.enabled = true;
-        laserLine.useWorldSpace = true;
-        laserLine.loop = true;
-        laserLine.positionCount = RingSegments;
-        laserLine.widthMultiplier = 2f;
-
-        Color ringColor = currentMode switch
-        {
-            ToolMode.Dig => digRingColor,
-            ToolMode.Raise => raiseRingColor,
-            ToolMode.Paint => paintRingColor,
-            ToolMode.Water => new Color(0.2f, 0.6f, 1f),
-            ToolMode.Placement => new Color(1f, 0.8f, 0.2f),
-            _ => laserColor
-        };
-        laserLine.startColor = ringColor;
-        laserLine.endColor = ringColor;
-
-        float indicatorRadius = radius > 0f ? radius : brushSize;
-        float qRadius = Mathf.Round(indicatorRadius * 100f) / 100f;
-        Vector2 qCenter = QuantizeCenter(center);
-
-        bool cacheHit = ringCacheVersion == terrainVersion
-                        && qRadius == ringCacheRadius
-                        && qCenter == ringCacheCenter;
-
-        if (!cacheHit)
-        {
-            float terrainY = terrain.transform.position.y;
-            for (int i = 0; i < RingSegments; i++)
-            {
-                float angle = i / (float)RingSegments * Mathf.PI * 2f;
-                Vector3 p = new Vector3(qCenter.x + Mathf.Cos(angle) * qRadius, 0f, qCenter.y + Mathf.Sin(angle) * qRadius);
-                ringHeights[i] = terrain.SampleHeight(p) + terrainY + heightOffset;
-            }
-            ringCacheCenter = qCenter;
-            ringCacheRadius = qRadius;
-            ringCacheVersion = terrainVersion;
-        }
-
-        for (int i = 0; i < RingSegments; i++)
-        {
-            float angle = i / (float)RingSegments * Mathf.PI * 2f;
-            laserLine.SetPosition(i, new Vector3(
-                qCenter.x + Mathf.Cos(angle) * qRadius,
-                ringHeights[i],
-                qCenter.y + Mathf.Sin(angle) * qRadius));
-        }
-
-        UpdateBrushHint(center, true);
-    }
-
-    // Контур индикатора повторяет проекцию ассета на землю.
     void DrawPlacementIndicator(Vector3 center)
     {
         EnsurePlacementFootprint();
@@ -677,34 +695,13 @@ public class GameManager : MonoBehaviour
         laserLine.startColor = ringColor;
         laserLine.endColor = ringColor;
 
-        Vector2 qCenter = QuantizeCenter(center);
-        bool cacheHit = outlineCacheVersion == terrainVersion
-                        && outlineCacheCount == n
-                        && qCenter == outlineCacheCenter;
-
-        if (!cacheHit)
-        {
-            if (outlineHeights.Count != n)
-            {
-                outlineHeights.Clear();
-                for (int i = 0; i < n; i++) outlineHeights.Add(0f);
-            }
-            float terrainY = terrain.transform.position.y;
-            for (int i = 0; i < n; i++)
-            {
-                Vector2 o = placementFootprint[i];
-                Vector3 p = new Vector3(qCenter.x + o.x, 0f, qCenter.y + o.y);
-                outlineHeights[i] = terrain.SampleHeight(p) + terrainY + 0.1f;
-            }
-            outlineCacheCenter = qCenter;
-            outlineCacheVersion = terrainVersion;
-            outlineCacheCount = n;
-        }
-
+        float terrainY = terrain.transform.position.y;
         for (int i = 0; i < n; i++)
         {
             Vector2 o = placementFootprint[i];
-            laserLine.SetPosition(i, new Vector3(qCenter.x + o.x, outlineHeights[i], qCenter.y + o.y));
+            Vector3 p = new Vector3(center.x + o.x, 0f, center.z + o.y);
+            p.y = terrain.SampleHeight(p) + terrainY + 0.1f;
+            laserLine.SetPosition(i, p);
         }
 
         UpdateBrushHint(center, true);
@@ -716,25 +713,21 @@ public class GameManager : MonoBehaviour
         {
             placementFootprint.Clear();
             footprintPrefab = null;
-            outlineCacheVersion = -1;
             return;
         }
 
-        Vector3 scale = placementScaleIsMultiplier
-            ? Vector3.Scale(placementPrefab.transform.localScale, placementScale)
-            : placementScale;
-
-        if (footprintPrefab == placementPrefab && footprintScale == scale) return;
+        Vector3 scale = PlacementScale();
+        bool sameAsset = footprintPrefab == placementPrefab && footprintScale == scale;
+        if (sameAsset && Mathf.Approximately(ghostYawCached, placementYaw)) return;
 
         footprintPrefab = placementPrefab;
         footprintScale = scale;
         placementFootprint.Clear();
         placementFootprintSize = Vector2.zero;
         placementAssetHeight = 0f;
-        outlineCacheVersion = -1;
 
         Vector3 origin = new Vector3(0f, -5000f, 0f);
-        GameObject inst = Instantiate(placementPrefab, origin, placementPrefab.transform.rotation);
+        GameObject inst = Instantiate(placementPrefab, origin, PlacementRotation());
         inst.SetActive(true);
         inst.transform.localScale = scale;
 
@@ -838,6 +831,45 @@ public class GameManager : MonoBehaviour
             hull.Add(src[Mathf.FloorToInt(i * (float)src.Count / max)]);
     }
 
+    void DrawBrushIndicator(Vector3 center, float radius = -1f)
+    {
+        Terrain terrain = targetTerrain;
+        if (!terrain) { laserLine.enabled = false; return; }
+
+        const int segments = 48;
+        const float heightOffset = 0.1f;
+
+        laserLine.enabled = true;
+        laserLine.useWorldSpace = true;
+        laserLine.loop = true;
+        laserLine.positionCount = segments;
+        laserLine.widthMultiplier = 2f;
+
+        Color ringColor = currentMode switch
+        {
+            ToolMode.Dig => digRingColor,
+            ToolMode.Raise => raiseRingColor,
+            ToolMode.Paint => paintRingColor,
+            ToolMode.Water => new Color(0.2f, 0.6f, 1f),
+            ToolMode.Placement => new Color(1f, 0.8f, 0.2f),
+            _ => laserColor
+        };
+        laserLine.startColor = ringColor;
+        laserLine.endColor = ringColor;
+
+        float indicatorRadius = radius > 0f ? radius : brushSize;
+        float terrainY = terrain.transform.position.y;
+        for (int i = 0; i < segments; i++)
+        {
+            float angle = i / (float)segments * Mathf.PI * 2f;
+            Vector3 position = new Vector3(center.x + Mathf.Cos(angle) * indicatorRadius, 0f, center.z + Mathf.Sin(angle) * indicatorRadius);
+            position.y = terrain.SampleHeight(position) + terrainY + heightOffset;
+            laserLine.SetPosition(i, position);
+        }
+
+        UpdateBrushHint(center, true);
+    }
+
     Transform GetRightController()
     {
         if (rightController && rightController.gameObject.activeInHierarchy &&
@@ -858,10 +890,13 @@ public class GameManager : MonoBehaviour
         {
             CompleteActiveActions();
             terrainStepAccum = 0f;
+            if (laserLine) laserLine.enabled = false;
+            UpdateGhost(Vector3.zero, false);
             UpdateMenuAnchor();
             uiRoot.SetActive(true);
         }
         else { uiRoot.SetActive(false); uiRoot.transform.SetParent(null); }
+        UpdateUI();
     }
 
     void UpdateMenuAnchor()
@@ -915,7 +950,6 @@ public class GameManager : MonoBehaviour
         if (exposeSoilOnDeform) ApplyDeformSoil(worldPos, signedStrength);
         else if (autoPaintByHeight) waterSystem?.NotifyTerrainChanged(AutoPaintByHeight(worldPos));
         waterSystem?.NotifyTerrainChanged(GetHeightmapRect(worldPos, DeformWorkRadius));
-        terrainVersion++;
     }
 
     RectInt GetHeightmapRect(Vector3 worldPos, float radiusMeters)
@@ -972,7 +1006,6 @@ public class GameManager : MonoBehaviour
                             targetTerrain, bounds, oldAlphas, newAlphas, materialLibrary.profiles,
                             reliefIntensity, weightSharpness, paintShapeBlend);
                         if (hr.width > 0 && hr.height > 0) waterSystem?.NotifyTerrainChanged(hr);
-                        terrainVersion++;
                     });
                     if (particles != null) particles.EmitPaint(wp, LayerColor(paintLayer));
                     break;
@@ -1075,19 +1108,216 @@ public class GameManager : MonoBehaviour
         UpdateUI();
     }
 
+    // Коллизия для любого ассета: рабочая своя не трогается, отсутствующая
+    // или пустая достраивается. Для статики невыпуклый меш — точная форма.
+    void PrepareInstance(GameObject root)
+    {
+        if (root == null) return;
+
+        if (placementForceLayer)
+        {
+            int layer = LayerMask.NameToLayer(placementLayerName);
+            if (layer >= 0) SetLayerRecursive(root, layer);
+        }
+
+        if (placementCollision == CollisionMode.None) return;
+
+        if (!collisionForceRebuild && HasUsableCollider(root))
+        {
+            if (collisionDebugLog) LogCollision(root, "своя рабочая");
+            return;
+        }
+
+        bool hasBody = root.GetComponentInChildren<Rigidbody>(true) != null;
+        bool added = false;
+
+        foreach (MeshRenderer mr in root.GetComponentsInChildren<MeshRenderer>(true))
+        {
+            // LOD1/LOD2 неактивны — коллайдер на них никогда не сработает
+            if (!mr.enabled || !mr.gameObject.activeInHierarchy) continue;
+            MeshFilter mf = mr.GetComponent<MeshFilter>();
+            if (mf == null || mf.sharedMesh == null) continue;
+
+            Mesh m = mf.sharedMesh;
+            GameObject go = mf.gameObject;
+
+            if (collisionForceRebuild)
+                foreach (Collider c in go.GetComponents<Collider>()) DestroyImmediate(c);
+
+            if (placementCollision == CollisionMode.BoxOnly)
+            {
+                AddLocalBox(go, m.bounds);
+                added = true;
+                continue;
+            }
+
+            bool wantConvex =
+                placementCollision == CollisionMode.MeshConvex ||
+                (placementCollision == CollisionMode.Auto &&
+                 (hasBody || m.vertexCount <= convexVertexBudget));
+
+            MeshCollider mc = go.AddComponent<MeshCollider>();
+            mc.sharedMesh = m;
+            mc.convex = wantConvex;
+
+            // Выпуклая готовка на non-readable мешe даёт компонент без формы.
+            if (!ColliderHasShape(mc))
+            {
+                mc.convex = false;
+                if (!ColliderHasShape(mc))
+                {
+                    DestroyImmediate(mc);
+                    AddLocalBox(go, m.bounds);
+                    if (collisionDebugLog)
+                        Debug.LogWarning("[COL] " + m.name + " — меш не удалось приготовить, поставлен бокс. " +
+                                         "Включи Read/Write Enabled в импорте модели для точной коллизии.");
+                }
+                else if (collisionDebugLog)
+                    Debug.Log("[COL] " + m.name + " — выпуклая не удалась, использована точная невыпуклая");
+            }
+            added = true;
+        }
+
+        if (!added) AddRootBox(root);
+        if (collisionDebugLog) LogCollision(root, "достроена");
+    }
+
+    static bool ColliderHasShape(Collider c)
+    {
+        if (c == null) return false;
+        if (c is MeshCollider mc && mc.sharedMesh == null) return false;
+        return c.bounds.size.sqrMagnitude > 1e-8f;
+    }
+
+    static bool HasUsableCollider(GameObject root)
+    {
+        foreach (Collider c in root.GetComponentsInChildren<Collider>(true))
+        {
+            if (!c.enabled || !c.gameObject.activeInHierarchy) continue;
+            if (ColliderHasShape(c)) return true;
+        }
+        return false;
+    }
+
+    static void AddLocalBox(GameObject go, Bounds localBounds)
+    {
+        BoxCollider bc = go.AddComponent<BoxCollider>();
+        bc.center = localBounds.center;
+        bc.size = localBounds.size;
+    }
+
+    // Бокс в локальном пространстве корня: учитывает поворот и масштаб детей,
+    // в отличие от деления мирового AABB на lossyScale.
+    void AddRootBox(GameObject root)
+    {
+        Matrix4x4 toLocal = root.transform.worldToLocalMatrix;
+        Vector3 min = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+        Vector3 max = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+        bool any = false;
+
+        foreach (MeshFilter mf in root.GetComponentsInChildren<MeshFilter>(true))
+        {
+            if (!mf.gameObject.activeInHierarchy || mf.sharedMesh == null) continue;
+            Bounds b = TransformBounds(mf.sharedMesh.bounds, toLocal * mf.transform.localToWorldMatrix);
+            min = Vector3.Min(min, b.min);
+            max = Vector3.Max(max, b.max);
+            any = true;
+        }
+        if (!any) return;
+
+        BoxCollider bc = root.AddComponent<BoxCollider>();
+        bc.center = (min + max) * 0.5f;
+        bc.size = max - min;
+    }
+
+    void LogCollision(GameObject root, string origin)
+    {
+        if (!collisionDebugLog) return;
+        foreach (Collider c in root.GetComponentsInChildren<Collider>(true))
+        {
+            if (!c.gameObject.activeInHierarchy) continue;
+            string kind = c is MeshCollider mc ? (mc.convex ? "MeshCollider convex" : "MeshCollider exact") : c.GetType().Name;
+            Debug.Log("[COL] " + root.name + " (" + origin + ") → " + kind +
+                      " shape=" + ColliderHasShape(c) +
+                      " size=" + c.bounds.size);
+        }
+    }
+
+    [ContextMenu("Проверить коллизию всех ассетов каталога")]
+    void AuditCatalogCollisions()
+    {
+        // Контекстное меню работает и вне Play Mode, когда Awake ещё не запускался
+        // и placementCatalog пуст. Собираем список независимо от него.
+        List<GameObject> list = new List<GameObject>();
+
+        if (!string.IsNullOrEmpty(placementResourcesFolder))
+        {
+            GameObject[] loaded = Resources.LoadAll<GameObject>(placementResourcesFolder);
+            if (loaded != null)
+                foreach (GameObject go in loaded)
+                    if (go != null) list.Add(go);
+            list.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
+        }
+
+        if (list.Count == 0) list.AddRange(placementCatalog);
+        if (list.Count == 0 && placementPrefab != null) list.Add(placementPrefab);
+
+        if (list.Count == 0)
+        {
+            Debug.LogWarning("[COL] Каталог пуст. Проверь Placement Resources Folder = '" +
+                             placementResourcesFolder + "'. Папка должна лежать внутри Resources, " +
+                             "например Assets/Resources/" + placementResourcesFolder);
+            return;
+        }
+
+        bool prevLog = collisionDebugLog;
+        collisionDebugLog = true;
+        int withCol = 0, withoutCol = 0;
+
+        for (int i = 0; i < list.Count; i++)
+        {
+            GameObject probe = Instantiate(list[i], new Vector3(0f, -6000f, 0f), Quaternion.identity);
+            probe.SetActive(true);
+            PrepareInstance(probe);
+
+            bool has = false;
+            foreach (Collider c in probe.GetComponentsInChildren<Collider>(true))
+            {
+                if (!c.enabled || !c.gameObject.activeInHierarchy) continue;
+                if (c is MeshCollider mc && mc.sharedMesh == null) continue;
+                if (c.bounds.size.sqrMagnitude > 1e-8f) { has = true; break; }
+            }
+
+            if (has) withCol++; else withoutCol++;
+            Debug.Log("[COL] " + (i + 1) + "/" + list.Count + "  " + list[i].name +
+                      "  →  коллизия: " + (has ? "есть" : "НЕТ"));
+
+            DestroyImmediate(probe);
+        }
+
+        collisionDebugLog = prevLog;
+        Debug.Log("[COL] Проверка завершена: " + list.Count + " ассетов, с коллизией " +
+                  withCol + ", без коллизии " + withoutCol);
+    }
+
+    static void SetLayerRecursive(GameObject go, int layer)
+    {
+        go.layer = layer;
+        foreach (Transform child in go.transform) SetLayerRecursive(child.gameObject, layer);
+    }
+
     void PlaceObject(Vector3 worldPos)
     {
         if (!placementPrefab) { Debug.LogWarning("Назначьте Placement Prefab."); return; }
         CompleteActiveActions();
 
-        GameObject instance = Instantiate(placementPrefab, worldPos, placementPrefab.transform.rotation);
+        GameObject instance = Instantiate(placementPrefab, worldPos, PlacementRotation());
         instance.SetActive(true);
-        instance.transform.localScale = placementScaleIsMultiplier
-            ? Vector3.Scale(placementPrefab.transform.localScale, placementScale)
-            : placementScale;
+        instance.transform.localScale = PlacementScale();
+        PrepareInstance(instance);
 
         Bounds bounds;
-        if (TryGetWorldBounds(instance, out bounds))
+        if (TryGetWorldBounds(instance, out bounds, true))
         {
             float groundY = SampleFootprintGround(bounds, worldPos.y);
             float sink = placementSinkRelative ? bounds.size.y * placementSinkFraction : placementSink;
@@ -1098,27 +1328,147 @@ public class GameManager : MonoBehaviour
             if (placementDebugLog)
             {
                 Debug.Log("[PLACE] " + instance.name +
+                          " yaw=" + placementYaw.ToString("F0") +
                           " scale=" + instance.transform.localScale +
                           " height=" + bounds.size.y.ToString("F3") +
                           " bottomY=" + (groundY + placementYOffset - sink).ToString("F3") +
                           " groundY=" + groundY.ToString("F3") +
-                          " hitY=" + worldPos.y.ToString("F3") +
-                          " sink=" + sink.ToString("F3"));
+                          " colliders=" + instance.GetComponentsInChildren<Collider>(true).Length);
             }
         }
         else
         {
             instance.transform.position += Vector3.down * placementSink;
             if (placementDebugLog)
-            {
                 Debug.Log("[PLACE] " + instance.name + " — меши не найдены, посадка не скорректирована");
-            }
         }
 
-        actionHistory.Add(new PlacementAction(placementPrefab, instance));
+        actionHistory.Add(new PlacementAction(placementPrefab, instance, PrepareInstance));
     }
 
-    bool TryGetWorldBounds(GameObject root, out Bounds bounds)
+    // =========================================================
+    // ПРИЗРАК-ПРЕДПРОСМОТР
+    // =========================================================
+
+    void DestroyGhost()
+    {
+        if (ghostInstance) Destroy(ghostInstance);
+        ghostInstance = null;
+        ghostSource = null;
+        ghostScale = new Vector3(float.NaN, 0f, 0f);
+        ghostYawCached = float.NaN;
+        for (int i = 0; i < ghostMaterials.Count; i++) if (ghostMaterials[i]) Destroy(ghostMaterials[i]);
+        ghostMaterials.Clear();
+    }
+
+    void EnsureGhost()
+    {
+        if (!placementGhost || placementPrefab == null || currentMode != ToolMode.Placement)
+        {
+            if (ghostInstance) DestroyGhost();
+            return;
+        }
+
+        Vector3 scale = PlacementScale();
+        if (ghostInstance != null && ghostSource == placementPrefab && ghostScale == scale) return;
+
+        DestroyGhost();
+        ghostSource = placementPrefab;
+        ghostScale = scale;
+
+        ghostInstance = Instantiate(placementPrefab);
+        ghostInstance.name = "PlacementGhost";
+        ghostInstance.transform.localScale = scale;
+
+        // Никаких скриптов, физики, звука и света — только силуэт.
+        foreach (Collider c in ghostInstance.GetComponentsInChildren<Collider>(true)) DestroyImmediate(c);
+        foreach (Rigidbody rb in ghostInstance.GetComponentsInChildren<Rigidbody>(true)) DestroyImmediate(rb);
+        foreach (MonoBehaviour mb in ghostInstance.GetComponentsInChildren<MonoBehaviour>(true)) DestroyImmediate(mb);
+        foreach (AudioSource a in ghostInstance.GetComponentsInChildren<AudioSource>(true)) DestroyImmediate(a);
+        foreach (Light l in ghostInstance.GetComponentsInChildren<Light>(true)) DestroyImmediate(l);
+        foreach (ParticleSystem ps in ghostInstance.GetComponentsInChildren<ParticleSystem>(true)) DestroyImmediate(ps);
+
+        if (ghostTemplate == null)
+        {
+            Shader s = Shader.Find("Sprites/Default");
+            if (s == null) s = Shader.Find("Universal Render Pipeline/Unlit");
+            if (s == null) { DestroyGhost(); return; }
+            ghostTemplate = new Material(s);
+            ghostTemplate.SetInt("_ZWrite", 0);
+            ghostTemplate.renderQueue = 3000;
+        }
+
+        Color tint = ghostTint; tint.a = ghostAlpha;
+        foreach (Renderer r in ghostInstance.GetComponentsInChildren<Renderer>(true))
+        {
+            Material src = r.sharedMaterial;
+            Material g = new Material(ghostTemplate);
+            if (src != null && src.mainTexture != null) g.mainTexture = src.mainTexture;
+            g.color = tint;
+            ghostMaterials.Add(g);
+
+            int count = Mathf.Max(1, r.sharedMaterials.Length);
+            Material[] arr = new Material[count];
+            for (int i = 0; i < count; i++) arr[i] = g;
+            r.sharedMaterials = arr;
+
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            r.receiveShadows = false;
+            r.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
+            r.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+        }
+
+        int layer = LayerMask.NameToLayer(placementLayerName);
+        if (layer >= 0) SetLayerRecursive(ghostInstance, layer);
+
+        ghostInstance.SetActive(false);
+        ghostYawCached = float.NaN;
+    }
+
+    // Габариты в локальных смещениях пересчитываются только при смене поворота/ассета.
+    void RefreshGhostMetrics()
+    {
+        if (ghostInstance == null) return;
+        if (Mathf.Approximately(ghostYawCached, placementYaw)) return;
+
+        ghostInstance.transform.rotation = PlacementRotation();
+        ghostInstance.transform.position = Vector3.zero;
+        if (TryGetWorldBounds(ghostInstance, out Bounds b, false))
+        {
+            ghostBottomOffset = b.min.y;
+            ghostBoundsSize = b.size;
+            ghostCenterXZ = new Vector2(b.center.x, b.center.z);
+            ghostYawCached = placementYaw;
+        }
+    }
+
+    void UpdateGhost(Vector3 hit, bool visible)
+    {
+        EnsureGhost();
+        if (ghostInstance == null) return;
+
+        if (!visible)
+        {
+            if (ghostInstance.activeSelf) ghostInstance.SetActive(false);
+            return;
+        }
+
+        RefreshGhostMetrics();
+        if (!ghostInstance.activeSelf) ghostInstance.SetActive(true);
+
+        ghostInstance.transform.rotation = PlacementRotation();
+
+        float bottomWorldY = hit.y + ghostBottomOffset;
+        Bounds probe = new Bounds(
+            new Vector3(hit.x + ghostCenterXZ.x, bottomWorldY + ghostBoundsSize.y * 0.5f, hit.z + ghostCenterXZ.y),
+            ghostBoundsSize);
+        float groundY = SampleFootprintGround(probe, hit.y);
+        float sink = placementSinkRelative ? ghostBoundsSize.y * placementSinkFraction : placementSink;
+
+        ghostInstance.transform.position = hit + Vector3.up * (groundY - bottomWorldY + placementYOffset - sink);
+    }
+
+    bool TryGetWorldBounds(GameObject root, out Bounds bounds, bool verbose)
     {
         bounds = default;
         Vector3 min = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
@@ -1162,15 +1512,14 @@ public class GameManager : MonoBehaviour
                 if (wb.max.y > max.y) max.y = wb.max.y;
                 if (wb.max.z > max.z) max.z = wb.max.z;
                 any = true;
-                if (placementDebugLog)
+                if (verbose && placementDebugLog)
                     Debug.LogWarning("[PLACE] меш " + m.name + " не readable — включи Read/Write Enabled в импорте модели");
             }
 
-            if (placementDebugLog)
+            if (verbose && placementDebugLog)
                 Debug.Log("[PLACE]   mesh " + m.name +
                           " verts=" + m.vertexCount +
                           " readable=" + m.isReadable +
-                          " localSize=" + m.bounds.size +
                           " mode=" + (exact ? "exact" : "AABB"));
         }
 
@@ -1357,7 +1706,9 @@ public class GameManager : MonoBehaviour
     static readonly Color TrackColor = new Color32(61, 80, 80, 255);
     static readonly Color AccentColor = new Color32(112, 227, 177, 255);
     static readonly Color MutedColor = new Color32(174, 195, 188, 255);
+    static readonly Color SelectedColor = new Color32(38, 73, 60, 255);
     static readonly Color ChevronOffColor = new Color32(86, 104, 100, 255);
+    static readonly Color SliderHoverTint = new Color32(196, 250, 224, 255);
 
     void CreateUI()
     {
@@ -1434,29 +1785,35 @@ public class GameManager : MonoBehaviour
         autoPaintButton.onClick.AddListener(() => { autoPaintByHeight = !autoPaintByHeight; UpdateUI(); });
         autoPaintLabel = autoPaintButton.GetComponentInChildren<TMP_Text>();
         if (autoPaintLabel) autoPaintLabel.fontSize = 20;
+        autoPaintImage = (Image)autoPaintButton.targetGraphic;
 
         exposeSoilButton = MakeButton("ExposeSoil", "Вскопанная земля: ВКЛ", new Vector2(48, 340), new Vector2(456, 50));
         exposeSoilButton.onClick.AddListener(() => { exposeSoilOnDeform = !exposeSoilOnDeform; UpdateUI(); });
         exposeSoilLabel = exposeSoilButton.GetComponentInChildren<TMP_Text>();
+        exposeSoilImage = (Image)exposeSoilButton.targetGraphic;
 
         digButton = MakeModeButton("Dig", "Копать", ToolMode.Dig, out digUnderline);
         raiseButton = MakeModeButton("Raise", "Насыпать", ToolMode.Raise, out raiseUnderline);
         waterButton = MakeModeButton("Water", "Вода", ToolMode.Water, out waterUnderline);
         paintButton = MakeModeButton("Paint", "Покраска", ToolMode.Paint, out paintUnderline);
         placementButton = MakeModeButton("Placement", "Объекты", ToolMode.Placement, out placementUnderline);
+        modeImages = new[]
+        {
+            (Image)digButton.targetGraphic, (Image)raiseButton.targetGraphic,
+            (Image)waterButton.targetGraphic, (Image)paintButton.targetGraphic,
+            (Image)placementButton.targetGraphic
+        };
 
         // --- вкладка размещения ---
         placementTitleText = MakeText("PlacementSection", "ВЫБЕРИТЕ ОБЪЕКТ", new Vector2(46, 105), new Vector2(350, 26), 16);
         placementTitleText.color = AccentColor;
-        placementHelpText = MakeText("PlacementHelp", "Наведите на поверхность и нажмите Grip", new Vector2(46, 348), new Vector2(450, 26), 17);
-        placementHelpText.color = MutedColor;
 
         for (int i = 0; i < placementCatalog.Count; i++)
         {
             int index = i;
             Button button = MakeButton("Object" + i, "", new Vector2(46 + (i % 4) * 91, 142 + ((i % 8) / 4) * 82), new Vector2(76, 68));
             button.onClick.AddListener(() => SelectPlacement(index));
-            placementButtonImages.Add(button.GetComponent<Image>());
+            placementButtonImages.Add((Image)button.targetGraphic);
 
             Image preview = MakeImage("Preview", button.transform, new Vector2(4, 4), new Vector2(68, 60), ButtonColor);
             preview.raycastTarget = false;
@@ -1489,6 +1846,17 @@ public class GameManager : MonoBehaviour
         placementNameText = MakeText("SelectedObject", "", new Vector2(46, 300), new Vector2(330, 26), 18);
         placementNameText.color = MutedColor;
 
+        placementRotateLabel = MakeText("RotationLabel", "Поворот", new Vector2(46, 338), new Vector2(110, 26), 18);
+        placementRotateLabel.color = MutedColor;
+        placementYawSlider = MakeSlider("YawSlider", new Vector2(162, 342), new Vector2(238, 24), 0f, 360f, placementYaw);
+        placementYawSlider.onValueChanged.AddListener(v => placementYaw = v);
+        placementYawValue = MakeText("YawValue", "", new Vector2(406, 340), new Vector2(74, 26), 18);
+        placementYawValue.alignment = TextAlignmentOptions.Right;
+        placementYawReset = MakeButton("YawReset", "0", new Vector2(486, 336), new Vector2(32, 32));
+        placementYawReset.onClick.AddListener(() => { placementYaw = 0f; placementYawSlider.SetValueWithoutNotify(0f); UpdateUI(); });
+        TMP_Text resetLabel = placementYawReset.GetComponentInChildren<TMP_Text>();
+        if (resetLabel) resetLabel.fontSize = 18;
+
         // --- вкладка воды ---
         waterRateText = MakeText("WaterRate", "Скорость", new Vector2(48, 112), new Vector2(200, 36), 27);
         waterRateValueText = MakeText("WaterRateValue", "", new Vector2(400, 116), new Vector2(110, 30), 21);
@@ -1506,7 +1874,8 @@ public class GameManager : MonoBehaviour
         {
             int index = i;
             Button button = MakeButton("Layer" + i, "", new Vector2(46 + (i % 4) * 91, 142 + ((i % 8) / 4) * 82), new Vector2(76, 68));
-            button.onClick.AddListener(() => paintLayer = index);
+            button.onClick.AddListener(() => { paintLayer = index; UpdateUI(); });
+            layerButtonImages.Add((Image)button.targetGraphic);
 
             Image preview = MakeImage("Preview", button.transform, new Vector2(4, 4), new Vector2(68, 60), ButtonColor);
             preview.raycastTarget = false;
@@ -1599,13 +1968,27 @@ public class GameManager : MonoBehaviour
         return text;
     }
 
+    UIFeedback AttachFeedback(GameObject go, Graphic[] tints, RectTransform scaleRect,
+        float hoverScale, float pressScale, Color tint)
+    {
+        UIFeedback fb = go.AddComponent<UIFeedback>();
+        fb.tintTargets = tints;
+        fb.scaleRect = scaleRect;
+        fb.hoverScale = hoverScale;
+        fb.pressScale = pressScale;
+        fb.hoverTint = tint;
+        fb.Init(true);   // Awake уже прошёл с пустыми полями — пересобираем базы
+        return fb;
+    }
+
     Button MakeButton(string name, string label, Vector2 position, Vector2 size)
     {
         Image image = MakeImage(name, uiRoot.transform, position, size, ButtonColor);
         ApplyRounded(image);
         Button button = image.gameObject.AddComponent<Button>();
         button.targetGraphic = image;
-        SetButtonColors(button, ButtonColor);
+        // Отклик целиком отдаём UIFeedback, чтобы не спорил с ColorTint.
+        button.transition = Selectable.Transition.None;
 
         TMP_Text text = MakeText(name + "Label", label, Vector2.zero, size, 22);
         text.transform.SetParent(image.transform, false);
@@ -1613,10 +1996,12 @@ public class GameManager : MonoBehaviour
         text.rectTransform.anchorMax = Vector2.one;
         text.rectTransform.offsetMin = text.rectTransform.offsetMax = Vector2.zero;
         text.alignment = TextAlignmentOptions.Center;
+
+        AttachFeedback(image.gameObject, new Graphic[] { image }, image.rectTransform, 1.035f, 0.965f, AccentColor);
         return button;
     }
 
-    // Шеврон рисуется геометрией: глифы ◀/▶ отсутствуют во многих TMP-шрифтах.
+    // Шеврон геометрией: глифы ◀/▶ есть не во всех TMP-шрифтах.
     Button MakeChevronButton(string name, Vector2 position, Vector2 size, bool pointLeft, out Image[] bars)
     {
         Button button = MakeButton(name, "", position, size);
@@ -1648,21 +2033,7 @@ public class GameManager : MonoBehaviour
         button.interactable = interactable;
         if (bars == null) return;
         Color c = interactable ? AccentColor : ChevronOffColor;
-        for (int i = 0; i < bars.Length; i++)
-            if (bars[i]) bars[i].color = c;
-    }
-
-    void SetButtonColors(Button button, Color normal)
-    {
-        ColorBlock colors = button.colors;
-        colors.normalColor = normal;
-        colors.highlightedColor = Color.Lerp(normal, AccentColor, 0.24f);
-        colors.selectedColor = colors.highlightedColor;
-        colors.pressedColor = Color.Lerp(normal, AccentColor, 0.40f);
-        colors.disabledColor = new Color32(39, 48, 49, 150);
-        colors.colorMultiplier = 1f;
-        colors.fadeDuration = 0.12f;
-        button.colors = colors;
+        for (int i = 0; i < bars.Length; i++) if (bars[i]) bars[i].color = c;
     }
 
     Button MakeModeButton(string name, string label, ToolMode mode, out Image underline)
@@ -1671,6 +2042,8 @@ public class GameManager : MonoBehaviour
         button.onClick.AddListener(() => { CompleteActiveActions(); currentMode = mode; UpdateUI(); });
         underline = MakeImage("Selected", button.transform, new Vector2(17, 54), new Vector2(108, 4), AccentColor);
         underline.raycastTarget = false;
+        UIFeedback fb = button.GetComponent<UIFeedback>();
+        if (fb) { fb.hoverScale = 1.05f; fb.pressScale = 0.95f; fb.hoverBlend = 0.26f; }
         return button;
     }
 
@@ -1738,7 +2111,13 @@ public class GameManager : MonoBehaviour
         slider.fillRect = fill.rectTransform;
         slider.handleRect = handle.rectTransform;
         slider.targetGraphic = track;
+        slider.transition = Selectable.Transition.None;
         slider.value = value;
+
+        // Наведение на любую часть дорожки: подсветка трека и рост ручки.
+        AttachFeedback(track.gameObject, new Graphic[] { bar, handle }, handle.rectTransform,
+            1.22f, 0.90f, SliderHoverTint);
+
         return slider;
     }
 
@@ -1775,7 +2154,7 @@ public class GameManager : MonoBehaviour
             ToolMode.Dig => "Создавайте углубления и формируйте берега.",
             ToolMode.Raise => "Поднимайте поверхность и создавайте возвышенности.",
             ToolMode.Water => $"Луж: {waterSystem.BodyCount}/{waterSystem.maxBodies} • Вода: {waterSystem.TotalVolume:F0} м³",
-            ToolMode.Placement => "Размещайте объекты на поверхности.",
+            ToolMode.Placement => "Поворот: ползунок или кнопки силы. Превью показывает посадку.",
             _ => ""
         };
 
@@ -1786,8 +2165,8 @@ public class GameManager : MonoBehaviour
         {
             modes[i].GetComponent<RectTransform>().anchoredPosition = new Vector2(24 + i * 152, -428);
             underlines[i].gameObject.SetActive(currentMode == values[i]);
-            if (styledMode != currentMode)
-                SetButtonColors(modes[i], currentMode == values[i] ? new Color32(38, 73, 60, 255) : ButtonColor);
+            if (modeImages != null && modeImages[i])
+                modeImages[i].color = currentMode == values[i] ? SelectedColor : ButtonColor;
         }
         styledMode = currentMode;
 
@@ -1827,8 +2206,11 @@ public class GameManager : MonoBehaviour
         SetChevronState(nextLayersButton, nextLayersBars, pagedLayers, (layerPage + 1) * 8 < layerButtons.Count);
 
         placementTitleText.gameObject.SetActive(placement);
-        placementHelpText.gameObject.SetActive(placement);
         if (placementNameText) placementNameText.gameObject.SetActive(placement);
+        if (placementRotateLabel) placementRotateLabel.gameObject.SetActive(placement);
+        if (placementYawSlider) placementYawSlider.gameObject.SetActive(placement);
+        if (placementYawValue) placementYawValue.gameObject.SetActive(placement);
+        if (placementYawReset) placementYawReset.gameObject.SetActive(placement);
 
         bool pagedObjects = placement && placementButtons.Count > 8;
         SetChevronState(previousObjectsButton, prevObjectsBars, pagedObjects, placementPage > 0);
@@ -1837,11 +2219,19 @@ public class GameManager : MonoBehaviour
         for (int i = 0; i < placementButtons.Count; i++)
         {
             placementButtons[i].gameObject.SetActive(placement && i / 8 == placementPage);
-            placementButtonImages[i].color = i == placementIndex ? AccentColor : TrackColor;
+            if (placementButtonImages[i])
+                placementButtonImages[i].color = i == placementIndex ? AccentColor : TrackColor;
         }
         if (placementNameText && placementCatalog.Count > 0 &&
             placementIndex >= 0 && placementIndex < placementCatalog.Count)
             placementNameText.text = placementCatalog[placementIndex].name;
+
+        if (placementYawSlider) placementYawSlider.SetValueWithoutNotify(placementYaw);
+        if (placementYawValue)
+        {
+            placementYawValue.text = Mathf.RoundToInt(placementYaw) + "°";
+            placementYawValue.color = MutedColor;
+        }
 
         bool hasWater = waterSystem != null && waterSystem.BodyCount > 0;
         removeLastWaterButton.interactable = hasWater;
@@ -1869,17 +2259,18 @@ public class GameManager : MonoBehaviour
         reliefValueText.color = MutedColor;
 
         if (autoPaintLabel) autoPaintLabel.text = autoPaintByHeight ? "Авто-текстура по высоте: ВКЛ" : "Авто-текстура по высоте: ВЫКЛ";
-        SetButtonColors(autoPaintButton, autoPaintByHeight ? new Color32(38, 73, 60, 255) : ButtonColor);
+        if (autoPaintImage) autoPaintImage.color = autoPaintByHeight ? SelectedColor : ButtonColor;
 
         paintLayerText.text = GetLayerName(paintLayer);
         for (int i = 0; i < layerButtons.Count; i++)
         {
             layerButtons[i].gameObject.SetActive(paint && i / 8 == layerPage);
-            layerButtons[i].GetComponent<Image>().color = i == paintLayer ? AccentColor : TrackColor;
+            if (layerButtonImages[i])
+                layerButtonImages[i].color = i == paintLayer ? AccentColor : TrackColor;
         }
 
         exposeSoilButton.gameObject.SetActive(terrain);
         if (exposeSoilLabel) exposeSoilLabel.text = exposeSoilOnDeform ? "Вскопанная земля: ВКЛ" : "Вскопанная земля: ВЫКЛ";
-        SetButtonColors(exposeSoilButton, exposeSoilOnDeform ? new Color32(38, 73, 60, 255) : ButtonColor);
+        if (exposeSoilImage) exposeSoilImage.color = exposeSoilOnDeform ? SelectedColor : ButtonColor;
     }
 }
