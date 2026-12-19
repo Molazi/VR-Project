@@ -4,11 +4,11 @@ using UnityEngine;
 public class PlacementAction : IUndoableAction
 {
     private readonly GameObject prefab;
+    private readonly Action<GameObject> setup;
+    private GameObject instance;
     private readonly Vector3 position;
     private readonly Quaternion rotation;
     private readonly Vector3 scale;
-    private readonly Action<GameObject> setup;
-    private GameObject instance;
 
     public PlacementAction(GameObject prefab, GameObject instance, Action<GameObject> setup = null)
     {
