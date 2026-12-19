@@ -1172,8 +1172,47 @@ MonoBehaviour:
   placementSeatBlend: 0.65
   placementYOffset: 0
   placementDebugLog: 1
+  placementCollision: 0
+  convexVertexBudget: 20000
+  collisionForceRebuild: 0
+  collisionDebugLog: 1
+  placementForceLayer: 1
+  placementLayerName: Default
+  placementYaw: 0
+  placementYawStep: 15
+  placementGhost: 1
+  ghostAlpha: 0.304
+  ghostTint: {r: 0.4392157, g: 0.8901961, b: 0.69411767, a: 1}
+  rotateLeftAction:
+    m_UseReference: 0
+    m_Action:
+      m_Name: Rotate Left
+      m_Type: 0
+      m_ExpectedControlType: 
+      m_Id: c0d0ab5f-edcd-4ada-b487-057501d740a3
+      m_Processors: 
+      m_Interactions: 
+      m_SingletonActionBindings: []
+      m_Flags: 0
+    m_Reference: {fileID: 0}
+  rotateRightAction:
+    m_UseReference: 0
+    m_Action:
+      m_Name: Rotate Right
+      m_Type: 0
+      m_ExpectedControlType: 
+      m_Id: 48f5d3af-dfb8-4599-89a0-62c072f1a8fe
+      m_Processors: 
+      m_Interactions: 
+      m_SingletonActionBindings: []
+      m_Flags: 0
+    m_Reference: {fileID: 0}
+  placementAlignToTerrain: 1
+  placementAlignStrength: 1
+  placementSlopeSink: 0.5
   placementOutlinePoints: 64
   placementShowDimensions: 1
+  ringCacheStep: 0.02
   rayDownAngle: 5
   laserColor: {r: 0, g: 1, b: 0.07855177, a: 1}
   digRingColor: {r: 1, g: 0.45, b: 0, a: 1}
@@ -1292,11 +1331,11 @@ MonoBehaviour:
   uiDistance: 2.1
   uiScale: {x: 0.0025, y: 0.0025, z: 0.0025}
   showBrushHint: 1
+  hideHintWhenMenuOpen: 1
   brushHintHeight: 0.15
   brushHintFontSize: 0.15
   brushHintMinAboveTerrain: 0.6
   brushHintControllerOffset: {x: 0, y: 0.06, z: 0}
-  ringCacheStep: 0.02
   maxDeformMetersPerSecond: 12
   reliefIntensity: 1
   weightSharpness: 3
