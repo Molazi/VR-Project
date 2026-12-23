@@ -1,2 +1,12 @@
 fileFormatVersion: 2
 guid: fa1bdc1f11988ce4ca2643597f889865
+MonoImporter:
+  externalObjects: {}
+  serializedVersion: 2
+  defaultReferences:
+  - particleShader: {fileID: 4800000, guid: 674d2be279bc4064b944860e7bfabc33, type: 3}
+  executionOrder: 0
+  icon: {instanceID: 0}
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 

@@ -1,30 +1,36 @@
 using System;
-using System.Collections.Generic;
 using UnityEngine;
 
 public class TerrainAction : IUndoableAction
 {
-    private readonly List<TerrainSnapshot> snapshots = new();
-    private TerrainSnapshot mergedSnapshot;
-
     private readonly WaterSystem waterSystem;
     private WaterSnapshot waterBefore, waterAfter;
+
+    private Terrain terrain;
+    private RectInt heightBounds, alphaBounds;
+    private float[,] beforeHeights, afterHeights;
+    private float[,,] beforeAlphas, afterAlphas;
+    private bool hasChanges;
+    private TerrainSnapshot mergedSnapshot;
 
     public TerrainAction(WaterSystem waterSystem = null)
     {
         this.waterSystem = waterSystem;
     }
 
-    public bool HasChanges => mergedSnapshot != null || snapshots.Count > 0;
+    public bool HasChanges => hasChanges || mergedSnapshot != null;
 
+    // Один растущий буфер на сессию: before фиксируется при первом касании
+    // каждой области, after перезаписывается инкрементально.
+    // Чтений за штрих — 2 (регион штриха до и после), Complete не читает ничего.
     public void Record(Terrain terrain, Vector3 worldPos, float brushSize, Action action)
     {
         if (terrain == null || action == null) return;
         TerrainData data = terrain.terrainData;
-        RectInt heightBounds = GetHeightBounds(terrain, worldPos, brushSize);
-        RectInt alphaBounds = GetAlphaBounds(terrain, worldPos, brushSize);
-        if (heightBounds.width <= 0 || heightBounds.height <= 0 ||
-            alphaBounds.width <= 0 || alphaBounds.height <= 0) return;
+
+        RectInt hb = GetHeightBounds(terrain, worldPos, brushSize);
+        RectInt ab = GetAlphaBounds(terrain, worldPos, brushSize);
+        if (hb.width <= 0 || hb.height <= 0 || ab.width <= 0 || ab.height <= 0) return;
 
         if (waterSystem != null && waterBefore == null)
         {
@@ -32,15 +38,139 @@ public class TerrainAction : IUndoableAction
             waterBefore = waterSystem.CaptureSnapshot();
         }
 
-        float[,] beforeHeights = data.GetHeights(heightBounds.x, heightBounds.y, heightBounds.width, heightBounds.height);
-        float[,,] beforeAlphas = data.GetAlphamaps(alphaBounds.x, alphaBounds.y, alphaBounds.width, alphaBounds.height);
-        action();
-        float[,] afterHeights = data.GetHeights(heightBounds.x, heightBounds.y, heightBounds.width, heightBounds.height);
-        float[,,] afterAlphas = data.GetAlphamaps(alphaBounds.x, alphaBounds.y, alphaBounds.width, alphaBounds.height);
+        float[,] bh = data.GetHeights(hb.x, hb.y, hb.width, hb.height);
+        float[,,] ba = data.GetAlphamaps(ab.x, ab.y, ab.width, ab.height);
 
-        if (AreEqual(beforeHeights, afterHeights) && AreEqual(beforeAlphas, afterAlphas)) return;
-        snapshots.Add(new TerrainSnapshot(terrain, heightBounds, beforeHeights, afterHeights,
-            alphaBounds, beforeAlphas, afterAlphas));
+        action();
+
+        float[,] ah = data.GetHeights(hb.x, hb.y, hb.width, hb.height);
+        float[,,] aa = data.GetAlphamaps(ab.x, ab.y, ab.width, ab.height);
+
+        if (AreEqual(bh, ah) && AreEqual(ba, aa)) return;
+
+        this.terrain = terrain;
+        hasChanges = true;
+
+        EnsureBuffers(hb, ab, bh, ba);
+        CopyInto(afterHeights, heightBounds, ah, hb);
+        CopyInto(afterAlphas, alphaBounds, aa, ab);
+    }
+
+    void EnsureBuffers(RectInt hb, RectInt ab, float[,] bh, float[,,] ba)
+    {
+        if (beforeHeights == null)
+        {
+            heightBounds = hb;
+            alphaBounds = ab;
+            beforeHeights = bh;
+            afterHeights = (float[,])bh.Clone();
+            beforeAlphas = ba;
+            afterAlphas = (float[,,])ba.Clone();
+            return;
+        }
+
+        RectInt newH = Union(heightBounds, hb);
+        if (newH.width != heightBounds.width || newH.height != heightBounds.height)
+            ExpandHeights(newH, hb, bh);
+
+        RectInt newA = Union(alphaBounds, ab);
+        if (newA.width != alphaBounds.width || newA.height != alphaBounds.height)
+            ExpandAlphas(newA, ab, ba);
+    }
+
+    // Новые области: внутри штриха берём его before-снимок,
+    // вне штриха — текущие значения (они ещё не менялись ни разу).
+    void ExpandHeights(RectInt newB, RectInt strokeB, float[,] strokeBefore)
+    {
+        RectInt oldB = heightBounds;
+        var nb = new float[newB.height, newB.width];
+        var na = new float[newB.height, newB.width];
+        CopyInto(nb, newB, beforeHeights, oldB);
+        CopyInto(na, newB, afterHeights, oldB);
+
+        int yLo = Mathf.Max(newB.yMin, oldB.yMin);
+        int yHi = Mathf.Min(newB.yMax, oldB.yMax);
+        int midH = Mathf.Max(0, yHi - yLo);
+
+        FillHeights(nb, na, newB, new RectInt(newB.x, newB.y, newB.width, oldB.yMin - newB.yMin), strokeB, strokeBefore);
+        FillHeights(nb, na, newB, new RectInt(newB.x, yHi, newB.width, newB.yMax - yHi), strokeB, strokeBefore);
+        FillHeights(nb, na, newB, new RectInt(newB.x, yLo, oldB.xMin - newB.x, midH), strokeB, strokeBefore);
+        FillHeights(nb, na, newB, new RectInt(oldB.xMax, yLo, newB.xMax - oldB.xMax, midH), strokeB, strokeBefore);
+
+        beforeHeights = nb;
+        afterHeights = na;
+        heightBounds = newB;
+    }
+
+    void FillHeights(float[,] db, float[,] da, RectInt dstB, RectInt r, RectInt strokeB, float[,] strokeBefore)
+    {
+        if (r.width <= 0 || r.height <= 0) return;
+        TerrainData data = terrain.terrainData;
+        float[,] cur = data.GetHeights(r.x, r.y, r.width, r.height);
+
+        for (int y = 0; y < r.height; y++)
+        {
+            int gy = r.y + y;
+            bool rowInStroke = gy >= strokeB.yMin && gy < strokeB.yMax;
+            for (int x = 0; x < r.width; x++)
+            {
+                int gx = r.x + x;
+                float v = (rowInStroke && gx >= strokeB.xMin && gx < strokeB.xMax)
+                    ? strokeBefore[gy - strokeB.y, gx - strokeB.x]
+                    : cur[y, x];
+                db[gy - dstB.y, gx - dstB.x] = v;
+                da[gy - dstB.y, gx - dstB.x] = v;
+            }
+        }
+    }
+
+    void ExpandAlphas(RectInt newB, RectInt strokeB, float[,,] strokeBefore)
+    {
+        RectInt oldB = alphaBounds;
+        int layers = beforeAlphas.GetLength(2);
+        var nb = new float[newB.height, newB.width, layers];
+        var na = new float[newB.height, newB.width, layers];
+        CopyInto(nb, newB, beforeAlphas, oldB);
+        CopyInto(na, newB, afterAlphas, oldB);
+
+        int yLo = Mathf.Max(newB.yMin, oldB.yMin);
+        int yHi = Mathf.Min(newB.yMax, oldB.yMax);
+        int midH = Mathf.Max(0, yHi - yLo);
+
+        FillAlphas(nb, na, newB, new RectInt(newB.x, newB.y, newB.width, oldB.yMin - newB.yMin), strokeB, strokeBefore);
+        FillAlphas(nb, na, newB, new RectInt(newB.x, yHi, newB.width, newB.yMax - yHi), strokeB, strokeBefore);
+        FillAlphas(nb, na, newB, new RectInt(newB.x, yLo, oldB.xMin - newB.x, midH), strokeB, strokeBefore);
+        FillAlphas(nb, na, newB, new RectInt(oldB.xMax, yLo, newB.xMax - oldB.xMax, midH), strokeB, strokeBefore);
+
+        beforeAlphas = nb;
+        afterAlphas = na;
+        alphaBounds = newB;
+    }
+
+    void FillAlphas(float[,,] db, float[,,] da, RectInt dstB, RectInt r, RectInt strokeB, float[,,] strokeBefore)
+    {
+        if (r.width <= 0 || r.height <= 0) return;
+        TerrainData data = terrain.terrainData;
+        int layers = db.GetLength(2);
+        float[,,] cur = data.GetAlphamaps(r.x, r.y, r.width, r.height);
+
+        for (int y = 0; y < r.height; y++)
+        {
+            int gy = r.y + y;
+            bool rowInStroke = gy >= strokeB.yMin && gy < strokeB.yMax;
+            for (int x = 0; x < r.width; x++)
+            {
+                int gx = r.x + x;
+                bool fromStroke = rowInStroke && gx >= strokeB.xMin && gx < strokeB.xMax;
+                int dy = gy - dstB.y, dx = gx - dstB.x;
+                for (int l = 0; l < layers; l++)
+                {
+                    float v = fromStroke ? strokeBefore[gy - strokeB.y, gx - strokeB.x, l] : cur[y, x, l];
+                    db[dy, dx, l] = v;
+                    da[dy, dx, l] = v;
+                }
+            }
+        }
     }
 
     public void Complete()
@@ -50,35 +180,12 @@ public class TerrainAction : IUndoableAction
             waterSystem.FlushPending();
             waterAfter = waterSystem.CaptureSnapshot();
         }
-        if (snapshots.Count == 0) return;
-        if (snapshots.Count == 1)
-        {
-            mergedSnapshot = snapshots[0];
-            snapshots.Clear();
-            return;
-        }
-        Terrain terrain = snapshots[0].Terrain;
-        RectInt heightBounds = snapshots[0].HeightBounds;
-        RectInt alphaBounds = snapshots[0].AlphaBounds;
-        for (int i = 1; i < snapshots.Count; i++)
-        {
-            heightBounds = Union(heightBounds, snapshots[i].HeightBounds);
-            alphaBounds = Union(alphaBounds, snapshots[i].AlphaBounds);
-        }
-        TerrainData data = terrain.terrainData;
-        float[,] beforeHeights = data.GetHeights(heightBounds.x, heightBounds.y, heightBounds.width, heightBounds.height);
-        float[,,] beforeAlphas = data.GetAlphamaps(alphaBounds.x, alphaBounds.y, alphaBounds.width, alphaBounds.height);
-        for (int i = snapshots.Count - 1; i >= 0; i--)
-        {
-            TerrainSnapshot s = snapshots[i];
-            CopyInto(beforeHeights, heightBounds, s.BeforeHeights, s.HeightBounds);
-            CopyInto(beforeAlphas, alphaBounds, s.BeforeAlphas, s.AlphaBounds);
-        }
-        float[,] afterHeights = data.GetHeights(heightBounds.x, heightBounds.y, heightBounds.width, heightBounds.height);
-        float[,,] afterAlphas = data.GetAlphamaps(alphaBounds.x, alphaBounds.y, alphaBounds.width, alphaBounds.height);
+
+        if (!hasChanges || beforeHeights == null) return;
+
         mergedSnapshot = new TerrainSnapshot(terrain, heightBounds, beforeHeights, afterHeights,
             alphaBounds, beforeAlphas, afterAlphas);
-        snapshots.Clear();
+        hasChanges = false;
     }
 
     public void Undo()
@@ -93,49 +200,40 @@ public class TerrainAction : IUndoableAction
         if (waterSystem != null && waterAfter != null) waterSystem.RestoreSnapshot(waterAfter);
     }
 
-    private static RectInt GetHeightBounds(Terrain terrain, Vector3 worldPos, float brushSize)
+    static RectInt GetHeightBounds(Terrain terrain, Vector3 worldPos, float brushSize)
     {
         TerrainData data = terrain.terrainData;
         Vector3 localPos = worldPos - terrain.transform.position;
         int res = data.heightmapResolution;
         int cx = Mathf.RoundToInt(localPos.x / data.size.x * (res - 1));
         int cy = Mathf.RoundToInt(localPos.z / data.size.z * (res - 1));
-        int radius = Mathf.Clamp(
-            Mathf.CeilToInt(brushSize / data.size.x * (res - 1)),
-            1, Mathf.Max(1, res / 2));
-        int x0 = Mathf.Max(0, cx - radius);
-        int x1 = Mathf.Min(res - 1, cx + radius);
-        int y0 = Mathf.Max(0, cy - radius);
-        int y1 = Mathf.Min(res - 1, cy + radius);
+        int radius = Mathf.Clamp(Mathf.CeilToInt(brushSize / data.size.x * (res - 1)), 1, Mathf.Max(1, res / 2));
+        int x0 = Mathf.Max(0, cx - radius), x1 = Mathf.Min(res - 1, cx + radius);
+        int y0 = Mathf.Max(0, cy - radius), y1 = Mathf.Min(res - 1, cy + radius);
         return new RectInt(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
     }
 
-    private static RectInt GetAlphaBounds(Terrain terrain, Vector3 worldPos, float brushSize)
+    static RectInt GetAlphaBounds(Terrain terrain, Vector3 worldPos, float brushSize)
     {
         TerrainData data = terrain.terrainData;
         Vector3 localPos = worldPos - terrain.transform.position;
-        int width = data.alphamapWidth;
-        int height = data.alphamapHeight;
+        int width = data.alphamapWidth, height = data.alphamapHeight;
         int cx = Mathf.RoundToInt(localPos.x / data.size.x * (width - 1));
         int cy = Mathf.RoundToInt(localPos.z / data.size.z * (height - 1));
-        int radius = Mathf.Clamp(
-            Mathf.CeilToInt(brushSize / data.size.x * width),
-            1, Mathf.Max(1, width / 2));
-        int x0 = Mathf.Max(0, cx - radius);
-        int x1 = Mathf.Min(width - 1, cx + radius);
-        int y0 = Mathf.Max(0, cy - radius);
-        int y1 = Mathf.Min(height - 1, cy + radius);
+        int radius = Mathf.Clamp(Mathf.CeilToInt(brushSize / data.size.x * width), 1, Mathf.Max(1, width / 2));
+        int x0 = Mathf.Max(0, cx - radius), x1 = Mathf.Min(width - 1, cx + radius);
+        int y0 = Mathf.Max(0, cy - radius), y1 = Mathf.Min(height - 1, cy + radius);
         return new RectInt(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
     }
 
-    private static RectInt Union(RectInt a, RectInt b)
+    static RectInt Union(RectInt a, RectInt b)
     {
         int xMin = Mathf.Min(a.xMin, b.xMin), yMin = Mathf.Min(a.yMin, b.yMin);
         int xMax = Mathf.Max(a.xMax, b.xMax), yMax = Mathf.Max(a.yMax, b.yMax);
         return new RectInt(xMin, yMin, xMax - xMin, yMax - yMin);
     }
 
-    private static void CopyInto(float[,] dst, RectInt dstB, float[,] src, RectInt srcB)
+    static void CopyInto(float[,] dst, RectInt dstB, float[,] src, RectInt srcB)
     {
         int ox = srcB.xMin - dstB.xMin, oy = srcB.yMin - dstB.yMin;
         for (int y = 0; y < srcB.height; y++)
@@ -143,7 +241,7 @@ public class TerrainAction : IUndoableAction
                 dst[oy + y, ox + x] = src[y, x];
     }
 
-    private static void CopyInto(float[,,] dst, RectInt dstB, float[,,] src, RectInt srcB)
+    static void CopyInto(float[,,] dst, RectInt dstB, float[,,] src, RectInt srcB)
     {
         int ox = srcB.xMin - dstB.xMin, oy = srcB.yMin - dstB.yMin;
         int layers = src.GetLength(2);
@@ -153,7 +251,7 @@ public class TerrainAction : IUndoableAction
                     dst[oy + y, ox + x, l] = src[y, x, l];
     }
 
-    private static bool AreEqual(float[,] a, float[,] b)
+    static bool AreEqual(float[,] a, float[,] b)
     {
         int h = a.GetLength(0), w = a.GetLength(1);
         for (int y = 0; y < h; y++)
@@ -162,7 +260,7 @@ public class TerrainAction : IUndoableAction
         return true;
     }
 
-    private static bool AreEqual(float[,,] a, float[,,] b)
+    static bool AreEqual(float[,,] a, float[,,] b)
     {
         int h = a.GetLength(0), w = a.GetLength(1), l = a.GetLength(2);
         for (int y = 0; y < h; y++)
