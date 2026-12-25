@@ -10,153 +10,199 @@ public class UIFeedback : MonoBehaviour,
 {
     [Tooltip("Что подкрашивать при наведении")]
     public Graphic[] tintTargets;
+
     [Tooltip("Что масштабировать. Пусто — свой RectTransform")]
     public RectTransform scaleRect;
 
     public Color hoverTint = new Color32(112, 227, 177, 255);
-    [Range(0f, 1f)] public float hoverBlend = 0.22f;
-    [Range(0f, 1f)] public float pressBlend = 0.42f;
+
+    [Range(0f, 1f)]
+    public float hoverBlend = 0.22f;
+
+    [Range(0f, 1f)]
+    public float pressBlend = 0.42f;
+
     public float hoverScale = 1.035f;
     public float pressScale = 0.965f;
     public float smooth = 16f;
     public bool respectInteractable = true;
 
-    RectTransform rect;
-    Selectable selectable;
-    Color[] baseColors;
-    Color[] writtenColors;
-    float scaleCur = 1f, blendCur = 0f;
-    bool hovered, pressed;
-    Vector2 basePos, writtenPos;
-    bool posPrimed, wrotePosition;
+    private RectTransform _rect;
+    private Selectable _selectable;
+    private Color[] _baseColors;
+    private Color[] _writtenColors;
+    private float _currentScale = 1f;
+    private float _currentBlend = 0f;
+    private bool _isHovered;
+    private bool _isPressed;
+    private Vector2 _basePosition;
+    private Vector2 _writtenPosition;
+    private bool _isPositionPrimed;
+    private bool _hasWrittenPosition;
 
-    void Awake() { Init(false); }
-    void OnEnable() { Init(false); }
+    private void Awake()
+    {
+        Init(false);
+    }
+
+    private void OnEnable()
+    {
+        Init(false);
+    }
 
     // AddComponent на активном объекте вызывает Awake немедленно, ещё до того,
     // как вызывающий код задал tintTargets/scaleRect. Поэтому инициализация
     // ленивая и повторяется, когда состав целей изменился.
-    public void Init(bool force)
+    public void Init(bool isForced)
     {
-        rect = transform as RectTransform;
-        if (scaleRect == null) scaleRect = rect;
-        if (selectable == null) selectable = GetComponent<Selectable>();
+        _rect = transform as RectTransform;
 
-        int n = tintTargets == null ? 0 : tintTargets.Length;
-        if (force || baseColors == null || writtenColors == null ||
-            baseColors.Length != n || writtenColors.Length != n)
+        if (scaleRect == null) scaleRect = _rect;
+        if (_selectable == null) _selectable = GetComponent<Selectable>();
+
+        int count = tintTargets == null ? 0 : tintTargets.Length;
+
+        if (isForced || _baseColors == null || _writtenColors == null ||
+            _baseColors.Length != count || _writtenColors.Length != count)
         {
-            baseColors = new Color[n];
-            writtenColors = new Color[n];
-            for (int i = 0; i < n; i++)
+            _baseColors = new Color[count];
+            _writtenColors = new Color[count];
+
+            for (int i = 0; i < count; i++)
             {
-                Color c = tintTargets[i] != null ? tintTargets[i].color : Color.white;
-                baseColors[i] = c;
-                writtenColors[i] = c;
+                Color color = tintTargets[i] != null ? tintTargets[i].color : Color.white;
+                _baseColors[i] = color;
+                _writtenColors[i] = color;
             }
         }
 
-        if (scaleRect != null && (!posPrimed || force))
+        if (scaleRect != null && (!_isPositionPrimed || isForced))
         {
-            basePos = scaleRect.anchoredPosition;
-            writtenPos = basePos;
-            posPrimed = true;
-            wrotePosition = false;
+            _basePosition = scaleRect.anchoredPosition;
+            _writtenPosition = _basePosition;
+            _isPositionPrimed = true;
+            _hasWrittenPosition = false;
         }
     }
 
-    bool Usable => !respectInteractable || selectable == null || selectable.interactable;
+    private bool IsUsable => !respectInteractable || _selectable == null || _selectable.interactable;
 
-    public void OnPointerEnter(PointerEventData e) { hovered = true; }
-    public void OnPointerExit(PointerEventData e) { hovered = false; pressed = false; }
-    public void OnPointerDown(PointerEventData e) { pressed = true; }
-    public void OnPointerUp(PointerEventData e) { pressed = false; }
-
-    void OnDisable()
+    public void OnPointerEnter(PointerEventData eventData)
     {
-        hovered = false;
-        pressed = false;
-        scaleCur = 1f;
-        blendCur = 0f;
+        _isHovered = true;
+    }
 
-        Init(false);   // OnDisable может прийти раньше Awake
+    public void OnPointerExit(PointerEventData eventData)
+    {
+        _isHovered = false;
+        _isPressed = false;
+    }
+
+    public void OnPointerDown(PointerEventData eventData)
+    {
+        _isPressed = true;
+    }
+
+    public void OnPointerUp(PointerEventData eventData)
+    {
+        _isPressed = false;
+    }
+
+    private void OnDisable()
+    {
+        _isHovered = false;
+        _isPressed = false;
+        _currentScale = 1f;
+        _currentBlend = 0f;
+
+        // OnDisable может прийти раньше Awake
+        Init(false);
 
         if (scaleRect != null)
         {
             scaleRect.localScale = Vector3.one;
+
             // Позицию возвращаем только если сами её смещали, иначе можно
             // перетереть чужую раскладку (например, ручку ползунка).
-            if (wrotePosition && posPrimed)
+            if (_hasWrittenPosition && _isPositionPrimed)
             {
-                scaleRect.anchoredPosition = basePos;
-                writtenPos = basePos;
+                scaleRect.anchoredPosition = _basePosition;
+                _writtenPosition = _basePosition;
             }
-            wrotePosition = false;
+
+            _hasWrittenPosition = false;
         }
 
-        if (tintTargets == null || baseColors == null || writtenColors == null) return;
-        int n = Mathf.Min(tintTargets.Length, Mathf.Min(baseColors.Length, writtenColors.Length));
-        for (int i = 0; i < n; i++)
+        if (tintTargets == null || _baseColors == null || _writtenColors == null) return;
+
+        int count = Mathf.Min(tintTargets.Length, Mathf.Min(_baseColors.Length, _writtenColors.Length));
+
+        for (int i = 0; i < count; i++)
         {
             if (tintTargets[i] == null) continue;
-            tintTargets[i].color = baseColors[i];
-            writtenColors[i] = baseColors[i];
+
+            tintTargets[i].color = _baseColors[i];
+            _writtenColors[i] = _baseColors[i];
         }
     }
 
-    static bool Same(Color a, Color b)
+    private static bool Same(Color first, Color second)
     {
-        return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+        return first.r == second.r && first.g == second.g && first.b == second.b && first.a == second.a;
     }
 
-    void LateUpdate()
+    private void LateUpdate()
     {
         Init(false);
 
-        bool usable = Usable;
-        float targetScale = !usable ? 1f : (pressed ? pressScale : (hovered ? hoverScale : 1f));
-        float targetBlend = !usable ? 0f : (pressed ? pressBlend : (hovered ? hoverBlend : 0f));
-
-        float t = 1f - Mathf.Exp(-Mathf.Max(1f, smooth) * Time.unscaledDeltaTime);
-        scaleCur = Mathf.Lerp(scaleCur, targetScale, t);
-        blendCur = Mathf.Lerp(blendCur, targetBlend, t);
+        bool isUsable = IsUsable;
+        float targetScale = !isUsable ? 1f : (_isPressed ? pressScale : (_isHovered ? hoverScale : 1f));
+        float targetBlend = !isUsable ? 0f : (_isPressed ? pressBlend : (_isHovered ? hoverBlend : 0f));
+        float factor = 1f - Mathf.Exp(-Mathf.Max(1f, smooth) * Time.unscaledDeltaTime);
+        _currentScale = Mathf.Lerp(_currentScale, targetScale, factor);
+        _currentBlend = Mathf.Lerp(_currentBlend, targetBlend, factor);
 
         // Базовый цвет мог быть изменён извне (выделение вкладки, выбранное покрытие).
         // Отличается от того, что мы записали — значит это новая база, принимаем её.
-        if (tintTargets != null && baseColors != null && writtenColors != null)
+        if (tintTargets != null && _baseColors != null && _writtenColors != null)
         {
-            int n = Mathf.Min(tintTargets.Length, Mathf.Min(baseColors.Length, writtenColors.Length));
-            for (int i = 0; i < n; i++)
+            int count = Mathf.Min(tintTargets.Length, Mathf.Min(_baseColors.Length, _writtenColors.Length));
+
+            for (int i = 0; i < count; i++)
             {
-                Graphic g = tintTargets[i];
-                if (g == null) continue;
-                if (!Same(g.color, writtenColors[i])) baseColors[i] = g.color;
-                Color c = Color.Lerp(baseColors[i], hoverTint, blendCur);
-                g.color = c;
-                writtenColors[i] = c;
+                Graphic graphic = tintTargets[i];
+
+                if (graphic == null) continue;
+                if (!Same(graphic.color, _writtenColors[i])) _baseColors[i] = graphic.color;
+
+                Color color = Color.Lerp(_baseColors[i], hoverTint, _currentBlend);
+                graphic.color = color;
+                _writtenColors[i] = color;
             }
         }
 
         if (scaleRect != null)
         {
-            Vector2 cur = scaleRect.anchoredPosition;
-            if (cur != writtenPos) basePos = cur;
+            Vector2 current = scaleRect.anchoredPosition;
 
-            scaleRect.localScale = new Vector3(scaleCur, scaleCur, 1f);
+            if (current != _writtenPosition) _basePosition = current;
+
+            scaleRect.localScale = new Vector3(_currentScale, _currentScale, 1f);
 
             // Масштаб вокруг pivot смещает визуальный центр — компенсируем,
             // чтобы элемент «дышал» на месте, а не уезжал в сторону.
-            Vector2 p = scaleRect.pivot;
-            Vector2 s = scaleRect.sizeDelta;
-            Vector2 offset = -(scaleCur - 1f) * Vector2.Scale(new Vector2(0.5f - p.x, 0.5f - p.y), s);
+            Vector2 pivot = scaleRect.pivot;
+            Vector2 size = scaleRect.sizeDelta;
+            Vector2 offset = -(_currentScale - 1f) * Vector2.Scale(new Vector2(0.5f - pivot.x, 0.5f - pivot.y), size);
+            Vector2 wanted = _basePosition + offset;
 
-            Vector2 want = basePos + offset;
-            if (scaleRect.anchoredPosition != want)
+            if (scaleRect.anchoredPosition != wanted)
             {
-                scaleRect.anchoredPosition = want;
-                wrotePosition = true;
+                scaleRect.anchoredPosition = wanted;
+                _hasWrittenPosition = true;
             }
-            writtenPos = scaleRect.anchoredPosition;
+
+            _writtenPosition = scaleRect.anchoredPosition;
         }
     }
 }
