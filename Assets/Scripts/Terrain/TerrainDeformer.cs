@@ -2,202 +2,287 @@ using UnityEngine;
 
 public static class TerrainDeformer
 {
-    static float[,] smoothScratch;
+    private static float[,] _smoothScratch;
 
     public static void Deform(
         Terrain terrain, Vector3 worldPos, float strength, float brushSize,
         float minTerrainHeight, float maxTerrainHeight, float smoothingStrength)
     {
         if (terrain == null) return;
-        TerrainData data = terrain.terrainData;
+        TerrainData terrainData = terrain.terrainData;
         Vector3 localPos = worldPos - terrain.transform.position;
-        int res = data.heightmapResolution;
-        int cx = Mathf.RoundToInt(localPos.x / data.size.x * (res - 1));
-        int cy = Mathf.RoundToInt(localPos.z / data.size.z * (res - 1));
-        int radius = Mathf.Clamp(Mathf.CeilToInt(brushSize / data.size.x * (res - 1)), 1, res / 2);
-        int x0 = Mathf.Max(0, cx - radius), x1 = Mathf.Min(res - 1, cx + radius);
-        int y0 = Mathf.Max(0, cy - radius), y1 = Mathf.Min(res - 1, cy + radius);
-        int w = x1 - x0 + 1, h = y1 - y0 + 1;
-        if (w <= 0 || h <= 0) return;
+        int resolution = terrainData.heightmapResolution;
+        int centerX = Mathf.RoundToInt(localPos.x / terrainData.size.x * (resolution - 1));
+        int centerY = Mathf.RoundToInt(localPos.z / terrainData.size.z * (resolution - 1));
+        int radius = Mathf.Clamp(Mathf.CeilToInt(brushSize / terrainData.size.x * (resolution - 1)),
+            1, resolution / 2);
+        int xMin = Mathf.Max(0, centerX - radius);
+        int xMax = Mathf.Min(resolution - 1, centerX + radius);
+        int yMin = Mathf.Max(0, centerY - radius);
+        int yMax = Mathf.Min(resolution - 1, centerY + radius);
+        int width = xMax - xMin + 1;
+        int height = yMax - yMin + 1;
 
-        float[,] heights = data.GetHeights(x0, y0, w, h);
-        float minHeight = Mathf.Clamp01(minTerrainHeight / data.size.y);
-        float maxHeight = Mathf.Clamp01(maxTerrainHeight / data.size.y);
-        float r2 = (float)radius * radius;
-        float invR = 1f / radius;
+        if (width <= 0 || height <= 0) return;
 
-        for (int y = 0; y < h; y++)
+        float[,] heights = terrainData.GetHeights(xMin, yMin, width, height);
+        float minHeight = Mathf.Clamp01(minTerrainHeight / terrainData.size.y);
+        float maxHeight = Mathf.Clamp01(maxTerrainHeight / terrainData.size.y);
+        float radiusSquared = (float)radius * radius;
+        float inverseRadius = 1f / radius;
+
+        for (int y = 0; y < height; y++)
         {
-            int dy = y0 + y - cy;
-            for (int x = 0; x < w; x++)
+            int offsetY = yMin + y - centerY;
+
+            for (int x = 0; x < width; x++)
             {
-                int dx = x0 + x - cx;
-                float d2 = dx * dx + dy * dy;
-                if (d2 > r2) continue;
-                float influence = Mathf.SmoothStep(0f, 1f, 1f - Mathf.Sqrt(d2) * invR);
-                float cur = heights[y, x];
-                if (strength < 0f && cur <= minHeight) continue;
-                if (strength > 0f && cur >= maxHeight) continue;
-                float nh = cur + strength * influence;
-                nh = strength < 0f ? Mathf.Max(nh, minHeight) : Mathf.Min(nh, maxHeight);
-                heights[y, x] = nh;
+                int offsetX = xMin + x - centerX;
+                float distanceSquared = offsetX * offsetX + offsetY * offsetY;
+
+                if (distanceSquared > radiusSquared) continue;
+
+                float influence = Mathf.SmoothStep(0f, 1f, 1f - Mathf.Sqrt(distanceSquared) * inverseRadius);
+                float current = heights[y, x];
+
+                if (strength < 0f && current <= minHeight) continue;
+                if (strength > 0f && current >= maxHeight) continue;
+
+                float newHeight = current + strength * influence;
+                newHeight = strength < 0f ? Mathf.Max(newHeight, minHeight) : Mathf.Min(newHeight, maxHeight);
+                heights[y, x] = newHeight;
             }
         }
 
         if (smoothingStrength > 0f)
         {
-            float cs = Mathf.Clamp01(smoothingStrength);
-            int passCount = Mathf.CeilToInt(cs * 3f);
+            float smoothingFactor = Mathf.Clamp01(smoothingStrength);
+            int passCount = Mathf.CeilToInt(smoothingFactor * 3f);
+
             // Размеры строго совпадают: после обмена массивов SetHeights
-            // должен получить регион ровно w×h.
-            if (smoothScratch == null || smoothScratch.GetLength(0) != h || smoothScratch.GetLength(1) != w)
-                smoothScratch = new float[h, w];
+            // должен получить регион ровно width×height.
+            if (_smoothScratch == null || _smoothScratch.GetLength(0) != height || _smoothScratch.GetLength(1) != width)
+            {
+                _smoothScratch = new float[height, width];
+            }
 
             for (int pass = 0; pass < passCount; pass++)
             {
-                for (int y = 0; y < h; y++)
-                    for (int x = 0; x < w; x++)
-                        smoothScratch[y, x] = heights[y, x];
-
-                for (int y = 0; y < h; y++)
+                for (int y = 0; y < height; y++)
                 {
-                    int dy = y0 + y - cy;
-                    for (int x = 0; x < w; x++)
+                    for (int x = 0; x < width; x++)
                     {
-                        int dx = x0 + x - cx;
-                        float d2 = dx * dx + dy * dy;
-                        if (d2 > r2) continue;
-                        float influence = Mathf.SmoothStep(0f, 1f, 1f - Mathf.Sqrt(d2) * invR);
-                        float sum = 0f; int count = 0;
-                        for (int oy = -1; oy <= 1; oy++)
-                        {
-                            int ny = y + oy;
-                            if (ny < 0 || ny >= h) continue;
-                            for (int ox = -1; ox <= 1; ox++)
-                            {
-                                int nx = x + ox;
-                                if (nx < 0 || nx >= w) continue;
-                                sum += heights[ny, nx]; count++;
-                            }
-                        }
-                        float avg = sum / count;
-                        float sh = Mathf.Lerp(heights[y, x], avg, cs * influence);
-                        sh = strength > 0f ? Mathf.Min(sh, maxHeight) : Mathf.Max(sh, minHeight);
-                        smoothScratch[y, x] = sh;
+                        _smoothScratch[y, x] = heights[y, x];
                     }
                 }
-                var tmp = heights; heights = smoothScratch; smoothScratch = tmp;
+
+                for (int y = 0; y < height; y++)
+                {
+                    int offsetY = yMin + y - centerY;
+
+                    for (int x = 0; x < width; x++)
+                    {
+                        int offsetX = xMin + x - centerX;
+                        float distanceSquared = offsetX * offsetX + offsetY * offsetY;
+
+                        if (distanceSquared > radiusSquared) continue;
+
+                        float influence = Mathf.SmoothStep(0f, 1f, 1f - Mathf.Sqrt(distanceSquared) * inverseRadius);
+                        float sum = 0f;
+                        int count = 0;
+
+                        for (int neighborOffsetY = -1; neighborOffsetY <= 1; neighborOffsetY++)
+                        {
+                            int neighborY = y + neighborOffsetY;
+
+                            if (neighborY < 0 || neighborY >= height) continue;
+
+                            for (int neighborOffsetX = -1; neighborOffsetX <= 1; neighborOffsetX++)
+                            {
+                                int neighborX = x + neighborOffsetX;
+
+                                if (neighborX < 0 || neighborX >= width) continue;
+
+                                sum += heights[neighborY, neighborX];
+                                count++;
+                            }
+                        }
+
+                        float average = sum / count;
+                        float smoothedHeight = Mathf.Lerp(heights[y, x], average, smoothingFactor * influence);
+                        smoothedHeight = strength > 0f
+                            ? Mathf.Min(smoothedHeight, maxHeight)
+                            : Mathf.Max(smoothedHeight, minHeight);
+                        _smoothScratch[y, x] = smoothedHeight;
+                    }
+                }
+
+                var temporary = heights;
+                heights = _smoothScratch;
+                _smoothScratch = temporary;
             }
         }
 
-        data.SetHeights(x0, y0, heights);
-        data.SyncHeightmap();
+        terrainData.SetHeights(xMin, yMin, heights);
+        terrainData.SyncHeightmap();
     }
 
+    /// <summary>
     /// Не понижает уже существующую долю и не накапливает сверх потолка.
     /// Возвращает затронутый rect альфамап (для шейпера) или default.
+    /// </summary>
     public static RectInt BlendLayerCapped(
         Terrain terrain, Vector3 worldPos, float radiusMeters,
         int layerIndex, float maxWeight, float blend)
     {
         if (terrain == null) return default;
-        TerrainData data = terrain.terrainData;
-        if (layerIndex < 0 || layerIndex >= data.alphamapLayers) return default;
-        Vector3 localPos = worldPos - terrain.transform.position;
-        int w = data.alphamapWidth, h = data.alphamapHeight;
-        int cx = Mathf.RoundToInt(localPos.x / data.size.x * (w - 1));
-        int cy = Mathf.RoundToInt(localPos.z / data.size.z * (h - 1));
-        int radius = Mathf.Clamp(Mathf.CeilToInt(radiusMeters / data.size.x * w), 1, Mathf.Max(1, w / 2));
-        int x0 = Mathf.Max(0, cx - radius), x1 = Mathf.Min(w - 1, cx + radius);
-        int y0 = Mathf.Max(0, cy - radius), y1 = Mathf.Min(h - 1, cy + radius);
-        int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
-        if (bw <= 0 || bh <= 0) return default;
-        float cap = Mathf.Clamp01(maxWeight);
-        float k = Mathf.Clamp01(blend);
-        int layers = data.alphamapLayers;
-        float r2 = (float)radius * radius;
-        float invR = 1f / radius;
-        float[,,] a = data.GetAlphamaps(x0, y0, bw, bh);
-        bool changed = false;
+        TerrainData terrainData = terrain.terrainData;
 
-        for (int y = 0; y < bh; y++)
+        if (layerIndex < 0 || layerIndex >= terrainData.alphamapLayers) return default;
+
+        Vector3 localPos = worldPos - terrain.transform.position;
+        int width = terrainData.alphamapWidth;
+        int height = terrainData.alphamapHeight;
+        int centerX = Mathf.RoundToInt(localPos.x / terrainData.size.x * (width - 1));
+        int centerY = Mathf.RoundToInt(localPos.z / terrainData.size.z * (height - 1));
+        int radius = Mathf.Clamp(Mathf.CeilToInt(radiusMeters / terrainData.size.x * width), 1, Mathf.Max(1, width / 2));
+        int xMin = Mathf.Max(0, centerX - radius);
+        int xMax = Mathf.Min(width - 1, centerX + radius);
+        int yMin = Mathf.Max(0, centerY - radius);
+        int yMax = Mathf.Min(height - 1, centerY + radius);
+        int boundsWidth = xMax - xMin + 1;
+        int boundsHeight = yMax - yMin + 1;
+
+        if (boundsWidth <= 0 || boundsHeight <= 0) return default;
+
+        float weightCap = Mathf.Clamp01(maxWeight);
+        float blendFactor = Mathf.Clamp01(blend);
+        int layers = terrainData.alphamapLayers;
+        float radiusSquared = (float)radius * radius;
+        float inverseRadius = 1f / radius;
+        float[,,] alphamaps = terrainData.GetAlphamaps(xMin, yMin, boundsWidth, boundsHeight);
+        bool isChanged = false;
+
+        for (int y = 0; y < boundsHeight; y++)
         {
-            int dy = y0 + y - cy;
-            for (int x = 0; x < bw; x++)
+            int offsetY = yMin + y - centerY;
+
+            for (int x = 0; x < boundsWidth; x++)
             {
-                int dx = x0 + x - cx;
-                float d2 = dx * dx + dy * dy;
-                if (d2 > r2) continue;
-                float influence = Mathf.SmoothStep(0f, 1f, 1f - Mathf.Sqrt(d2) * invR);
-                float target = influence * cap;
-                float cur = a[y, x, layerIndex];
-                if (target <= cur + 1e-4f) continue;
-                float newSoil = Mathf.Lerp(cur, target, k);
+                int offsetX = xMin + x - centerX;
+                float distanceSquared = offsetX * offsetX + offsetY * offsetY;
+
+                if (distanceSquared > radiusSquared) continue;
+
+                float influence = Mathf.SmoothStep(0f, 1f, 1f - Mathf.Sqrt(distanceSquared) * inverseRadius);
+                float target = influence * weightCap;
+                float current = alphamaps[y, x, layerIndex];
+
+                if (target <= current + 1e-4f) continue;
+
+                float newSoil = Mathf.Lerp(current, target, blendFactor);
                 float sumOthers = 0f;
-                for (int l = 0; l < layers; l++) if (l != layerIndex) sumOthers += a[y, x, l];
-                a[y, x, layerIndex] = newSoil;
-                float rest = Mathf.Max(0f, 1f - newSoil);
+
+                for (int layer = 0; layer < layers; layer++)
+                {
+                    if (layer != layerIndex) sumOthers += alphamaps[y, x, layer];
+                }
+
+                alphamaps[y, x, layerIndex] = newSoil;
+                float remainingWeight = Mathf.Max(0f, 1f - newSoil);
+
                 if (sumOthers > 1e-5f)
                 {
-                    float scale = rest / sumOthers;
-                    for (int l = 0; l < layers; l++) if (l != layerIndex) a[y, x, l] *= scale;
+                    float scale = remainingWeight / sumOthers;
+
+                    for (int layer = 0; layer < layers; layer++)
+                    {
+                        if (layer != layerIndex) alphamaps[y, x, layer] *= scale;
+                    }
                 }
                 else
                 {
-                    for (int l = 0; l < layers; l++) if (l != layerIndex) a[y, x, l] = 0f;
-                    a[y, x, layerIndex] = 1f;
+                    for (int layer = 0; layer < layers; layer++)
+                    {
+                        if (layer != layerIndex) alphamaps[y, x, layer] = 0f;
+                    }
+
+                    alphamaps[y, x, layerIndex] = 1f;
                 }
-                changed = true;
+
+                isChanged = true;
             }
         }
-        if (!changed) return default;
-        data.SetAlphamaps(x0, y0, a);
-        return new RectInt(x0, y0, bw, bh);
+
+        if (!isChanged) return default;
+
+        terrainData.SetAlphamaps(xMin, yMin, alphamaps);
+
+        return new RectInt(xMin, yMin, boundsWidth, boundsHeight);
     }
 
     public static void PaintTexture(
         Terrain terrain, Vector3 worldPos, float brushSize, float strength, int layerIndex)
     {
         if (terrain == null) return;
-        TerrainData data = terrain.terrainData;
-        if (layerIndex < 0 || layerIndex >= data.alphamapLayers) return;
-        if (data.alphamapLayers < 2) return;   // защита от деления на ноль
+        TerrainData terrainData = terrain.terrainData;
+
+        if (layerIndex < 0 || layerIndex >= terrainData.alphamapLayers) return;
+
+        // Защита от деления на ноль.
+        if (terrainData.alphamapLayers < 2) return;
+
         Vector3 localPos = worldPos - terrain.transform.position;
-        int w = data.alphamapWidth, h = data.alphamapHeight;
-        int cx = Mathf.RoundToInt(localPos.x / data.size.x * (w - 1));
-        int cy = Mathf.RoundToInt(localPos.z / data.size.z * (h - 1));
-        int radius = Mathf.Clamp(Mathf.CeilToInt(brushSize / data.size.x * w), 1, Mathf.Max(1, w / 2));
-        int x0 = Mathf.Max(0, cx - radius), x1 = Mathf.Min(w - 1, cx + radius);
-        int y0 = Mathf.Max(0, cy - radius), y1 = Mathf.Min(h - 1, cy + radius);
-        int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
-        if (bw <= 0 || bh <= 0) return;
+        int width = terrainData.alphamapWidth;
+        int height = terrainData.alphamapHeight;
+        int centerX = Mathf.RoundToInt(localPos.x / terrainData.size.x * (width - 1));
+        int centerY = Mathf.RoundToInt(localPos.z / terrainData.size.z * (height - 1));
+        int radius = Mathf.Clamp(Mathf.CeilToInt(brushSize / terrainData.size.x * width), 1, Mathf.Max(1, width / 2));
+        int xMin = Mathf.Max(0, centerX - radius);
+        int xMax = Mathf.Min(width - 1, centerX + radius);
+        int yMin = Mathf.Max(0, centerY - radius);
+        int yMax = Mathf.Min(height - 1, centerY + radius);
+        int boundsWidth = xMax - xMin + 1;
+        int boundsHeight = yMax - yMin + 1;
 
-        int layers = data.alphamapLayers;
-        float invR = 1f / radius;
-        float invOthers = 1f / (layers - 1);
-        float[,,] alphamaps = data.GetAlphamaps(x0, y0, bw, bh);
+        if (boundsWidth <= 0 || boundsHeight <= 0) return;
 
-        for (int y = 0; y < bh; y++)
+        int layers = terrainData.alphamapLayers;
+        float inverseRadius = 1f / radius;
+        float inverseOthers = 1f / (layers - 1);
+        float[,,] alphamaps = terrainData.GetAlphamaps(xMin, yMin, boundsWidth, boundsHeight);
+
+        for (int y = 0; y < boundsHeight; y++)
         {
-            int dy = y0 + y - cy;
-            for (int x = 0; x < bw; x++)
+            int offsetY = yMin + y - centerY;
+
+            for (int x = 0; x < boundsWidth; x++)
             {
-                int dx = x0 + x - cx;
-                float influence = Mathf.Clamp01(1f - Mathf.Sqrt(dx * dx + dy * dy) * invR);
-                float add = influence * strength * 0.5f;
+                int offsetX = xMin + x - centerX;
+                float influence = Mathf.Clamp01(
+                    1f - Mathf.Sqrt(offsetX * offsetX + offsetY * offsetY) * inverseRadius);
+                float addedWeight = influence * strength * 0.5f;
                 float sum = 0f;
-                for (int l = 0; l < layers; l++)
+
+                for (int layer = 0; layer < layers; layer++)
                 {
-                    float value = alphamaps[y, x, l];
-                    value += (l == layerIndex) ? add : -add * invOthers;
+                    float value = alphamaps[y, x, layer];
+                    value += (layer == layerIndex) ? addedWeight : -addedWeight * inverseOthers;
                     value = Mathf.Clamp01(value);
-                    alphamaps[y, x, l] = value;
+                    alphamaps[y, x, layer] = value;
                     sum += value;
                 }
+
                 if (sum > 0.0001f)
-                    for (int l = 0; l < layers; l++) alphamaps[y, x, l] /= sum;
+                {
+                    for (int layer = 0; layer < layers; layer++)
+                    {
+                        alphamaps[y, x, layer] /= sum;
+                    }
+                }
             }
         }
-        data.SetAlphamaps(x0, y0, alphamaps);
+
+        terrainData.SetAlphamaps(xMin, yMin, alphamaps);
     }
 }
