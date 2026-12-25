@@ -3,12 +3,13 @@ using UnityEngine;
 
 public static class TerrainMaterialShaper
 {
-    const int MaxLayers = 32;
-    const float WeightEps = 0.002f;
-    const float DeltaEps = 1e-6f;
-    static readonly int[] activeLayers = new int[MaxLayers];
-    static readonly float[] wOld = new float[MaxLayers];
-    static readonly float[] wNew = new float[MaxLayers];
+    private const int MaxLayers = 32;
+    private const float WeightEps = 0.002f;
+    private const float DeltaEps = 1e-6f;
+
+    private static readonly int[] _activeLayers = new int[MaxLayers];
+    private static readonly float[] _oldWeights = new float[MaxLayers];
+    private static readonly float[] _newWeights = new float[MaxLayers];
 
     /// <summary>
     /// Ведёт высоту к цели: база + форма(веса). oldAlphas — до покраски, newAlphas — после.
@@ -21,129 +22,189 @@ public static class TerrainMaterialShaper
         float intensity, float sharpness, float blend)
     {
         if (terrain == null || oldAlphas == null || newAlphas == null || profiles == null) return default;
-        TerrainData data = terrain.terrainData;
-        Vector3 pos = terrain.transform.position;
-        int hmRes = data.heightmapResolution;
-        int amW = data.alphamapWidth, amH = data.alphamapHeight;
-        int profileCount = Mathf.Min(Mathf.Min(data.alphamapLayers, profiles.Count), MaxLayers);
+        TerrainData terrainData = terrain.terrainData;
+        Vector3 terrainPosition = terrain.transform.position;
+        int heightmapResolution = terrainData.heightmapResolution;
+        int alphamapWidth = terrainData.alphamapWidth;
+        int alphamapHeight = terrainData.alphamapHeight;
+        int profileCount = Mathf.Min(Mathf.Min(terrainData.alphamapLayers, profiles.Count), MaxLayers);
+
         if (profileCount == 0) return default;
 
         // Предфильтр: слои, у которых есть вес хоть где-то в регионе.
         // При 10 слоях внутренний цикл идёт по 2–3 активным, а не по всем.
-        int aH = oldAlphas.GetLength(0), aW = oldAlphas.GetLength(1);
+        int alphaHeight = oldAlphas.GetLength(0);
+        int alphaWidth = oldAlphas.GetLength(1);
         int activeCount = 0;
-        for (int l = 0; l < profileCount; l++)
+
+        for (int layer = 0; layer < profileCount; layer++)
         {
-            bool any = false;
-            for (int y = 0; y < aH && !any; y++)
-                for (int x = 0; x < aW; x++)
-                    if (newAlphas[y, x, l] > WeightEps || oldAlphas[y, x, l] > WeightEps) { any = true; break; }
-            if (any) activeLayers[activeCount++] = l;
-        }
-        if (activeCount == 0) return default;
+            bool hasWeight = false;
 
-        float wx0 = pos.x + (float)alphaBounds.xMin / (amW - 1) * data.size.x;
-        float wx1 = pos.x + (float)(alphaBounds.xMax - 1) / (amW - 1) * data.size.x;
-        float wz0 = pos.z + (float)alphaBounds.yMin / (amH - 1) * data.size.z;
-        float wz1 = pos.z + (float)(alphaBounds.yMax - 1) / (amH - 1) * data.size.z;
-        int hx0 = Mathf.Clamp(Mathf.FloorToInt((wx0 - pos.x) / data.size.x * (hmRes - 1)), 0, hmRes - 1);
-        int hx1 = Mathf.Clamp(Mathf.CeilToInt((wx1 - pos.x) / data.size.x * (hmRes - 1)), 0, hmRes - 1);
-        int hz0 = Mathf.Clamp(Mathf.FloorToInt((wz0 - pos.z) / data.size.z * (hmRes - 1)), 0, hmRes - 1);
-        int hz1 = Mathf.Clamp(Mathf.CeilToInt((wz1 - pos.z) / data.size.z * (hmRes - 1)), 0, hmRes - 1);
-        int hw = hx1 - hx0 + 1, hh = hz1 - hz0 + 1;
-        if (hw <= 0 || hh <= 0) return default;
-
-        float[,] heights = data.GetHeights(hx0, hz0, hw, hh);
-        float invSizeY = 1f / data.size.y;
-        float k = Mathf.Clamp01(blend);
-        float sharpF = Mathf.Max(1f, sharpness);
-        int sharpI = Mathf.Clamp(Mathf.RoundToInt(sharpF), 1, 8);
-        bool intSharp = Mathf.Abs(sharpF - sharpI) < 0.001f;
-        bool changed = false;
-
-        for (int y = 0; y < hh; y++)
-        {
-            int hz = hz0 + y;
-            float wz = pos.z + (float)hz / (hmRes - 1) * data.size.z;
-            float amZ = (wz - pos.z) / data.size.z * (amH - 1);
-            for (int x = 0; x < hw; x++)
+            for (int y = 0; y < alphaHeight && !hasWeight; y++)
             {
-                int hx = hx0 + x;
-                float wx = pos.x + (float)hx / (hmRes - 1) * data.size.x;
-                float amX = (wx - pos.x) / data.size.x * (amW - 1);
-
-                // Веса и проверка: изменились ли они вообще.
-                // Если нет — dNew == dOld, высота не меняется, шум не нужен.
-                bool anyChange = false;
-                for (int ai = 0; ai < activeCount; ai++)
+                for (int x = 0; x < alphaWidth; x++)
                 {
-                    int l = activeLayers[ai];
-                    float wo = SampleBilinear(oldAlphas, alphaBounds, amX, amZ, l);
-                    float wn = SampleBilinear(newAlphas, alphaBounds, amX, amZ, l);
-                    wOld[ai] = wo; wNew[ai] = wn;
-                    if (Mathf.Abs(wn - wo) > DeltaEps) anyChange = true;
+                    if (newAlphas[y, x, layer] > WeightEps || oldAlphas[y, x, layer] > WeightEps)
+                    {
+                        hasWeight = true;
+                        break;
+                    }
                 }
-                if (!anyChange) continue;
+            }
 
-                float normO = 0f, normN = 0f, dispO = 0f, dispN = 0f;
-                for (int ai = 0; ai < activeCount; ai++)
-                {
-                    float wo = wOld[ai], wn = wNew[ai];
-                    if (wo < WeightEps && wn < WeightEps) continue;
-                    int l = activeLayers[ai];
-                    float so = intSharp ? FastPow(wo, sharpI) : Mathf.Pow(wo, sharpF);
-                    float sn = intSharp ? FastPow(wn, sharpI) : Mathf.Pow(wn, sharpF);
-                    normO += so; normN += sn;
-                    float band = profiles[l].heightBias +
-                                 profiles[l].amplitude * TerrainNoiseCache.Sample(terrain, wx, wz, profiles[l], l);
-                    dispO += so * band;
-                    dispN += sn * band;
-                }
-                if (normO < 1e-6f && normN < 1e-6f) continue;
-
-                float dOld = normO > 1e-6f ? intensity * dispO / normO : 0f;
-                float dNew = normN > 1e-6f ? intensity * dispN / normN : 0f;
-                float h = heights[y, x];
-                float target = h + (dNew - dOld) * invSizeY;
-                float nh = Mathf.Clamp01(Mathf.Lerp(h, target, k));
-                if (Mathf.Abs(nh - h) > 1e-7f) { heights[y, x] = nh; changed = true; }
+            if (hasWeight)
+            {
+                _activeLayers[activeCount++] = layer;
             }
         }
 
-        if (changed)
+        if (activeCount == 0) return default;
+
+        float worldXMin = terrainPosition.x + (float)alphaBounds.xMin / (alphamapWidth - 1) * terrainData.size.x;
+        float worldXMax = terrainPosition.x + (float)(alphaBounds.xMax - 1) / (alphamapWidth - 1) * terrainData.size.x;
+        float worldZMin = terrainPosition.z + (float)alphaBounds.yMin / (alphamapHeight - 1) * terrainData.size.z;
+        float worldZMax = terrainPosition.z + (float)(alphaBounds.yMax - 1) / (alphamapHeight - 1) * terrainData.size.z;
+        int heightXMin = Mathf.Clamp(
+            Mathf.FloorToInt((worldXMin - terrainPosition.x) / terrainData.size.x * (heightmapResolution - 1)),
+            0, heightmapResolution - 1);
+        int heightXMax = Mathf.Clamp(
+            Mathf.CeilToInt((worldXMax - terrainPosition.x) / terrainData.size.x * (heightmapResolution - 1)),
+            0, heightmapResolution - 1);
+        int heightZMin = Mathf.Clamp(
+            Mathf.FloorToInt((worldZMin - terrainPosition.z) / terrainData.size.z * (heightmapResolution - 1)),
+            0, heightmapResolution - 1);
+        int heightZMax = Mathf.Clamp(
+            Mathf.CeilToInt((worldZMax - terrainPosition.z) / terrainData.size.z * (heightmapResolution - 1)),
+            0, heightmapResolution - 1);
+        int regionWidth = heightXMax - heightXMin + 1;
+        int regionHeight = heightZMax - heightZMin + 1;
+
+        if (regionWidth <= 0 || regionHeight <= 0) return default;
+
+        float[,] heights = terrainData.GetHeights(heightXMin, heightZMin, regionWidth, regionHeight);
+        float inverseSizeY = 1f / terrainData.size.y;
+        float blendFactor = Mathf.Clamp01(blend);
+        float sharpnessValue = Mathf.Max(1f, sharpness);
+        int sharpnessInteger = Mathf.Clamp(Mathf.RoundToInt(sharpnessValue), 1, 8);
+        bool isIntegerSharpness = Mathf.Abs(sharpnessValue - sharpnessInteger) < 0.001f;
+        bool isChanged = false;
+
+        for (int y = 0; y < regionHeight; y++)
         {
-            data.SetHeights(hx0, hz0, heights);
-            data.SyncHeightmap();
-            return new RectInt(hx0, hz0, hw, hh);
+            int heightZ = heightZMin + y;
+            float worldZ = terrainPosition.z + (float)heightZ / (heightmapResolution - 1) * terrainData.size.z;
+            float alphamapZ = (worldZ - terrainPosition.z) / terrainData.size.z * (alphamapHeight - 1);
+
+            for (int x = 0; x < regionWidth; x++)
+            {
+                int heightX = heightXMin + x;
+                float worldX = terrainPosition.x + (float)heightX / (heightmapResolution - 1) * terrainData.size.x;
+                float alphamapX = (worldX - terrainPosition.x) / terrainData.size.x * (alphamapWidth - 1);
+
+                // Веса и проверка: изменились ли они вообще.
+                // Если нет — newHeightOffset == oldHeightOffset, высота не меняется, шум не нужен.
+                bool hasWeightChange = false;
+
+                for (int activeIndex = 0; activeIndex < activeCount; activeIndex++)
+                {
+                    int layer = _activeLayers[activeIndex];
+                    float oldWeight = SampleBilinear(oldAlphas, alphaBounds, alphamapX, alphamapZ, layer);
+                    float newWeight = SampleBilinear(newAlphas, alphaBounds, alphamapX, alphamapZ, layer);
+                    _oldWeights[activeIndex] = oldWeight;
+                    _newWeights[activeIndex] = newWeight;
+
+                    if (Mathf.Abs(newWeight - oldWeight) > DeltaEps) hasWeightChange = true;
+                }
+
+                if (!hasWeightChange) continue;
+
+                float oldNorm = 0f;
+                float newNorm = 0f;
+                float oldDisplacement = 0f;
+                float newDisplacement = 0f;
+
+                for (int activeIndex = 0; activeIndex < activeCount; activeIndex++)
+                {
+                    float oldWeight = _oldWeights[activeIndex];
+                    float newWeight = _newWeights[activeIndex];
+
+                    if (oldWeight < WeightEps && newWeight < WeightEps) continue;
+
+                    int layer = _activeLayers[activeIndex];
+                    float oldSharp = isIntegerSharpness
+                        ? FastPow(oldWeight, sharpnessInteger)
+                        : Mathf.Pow(oldWeight, sharpnessValue);
+                    float newSharp = isIntegerSharpness
+                        ? FastPow(newWeight, sharpnessInteger)
+                        : Mathf.Pow(newWeight, sharpnessValue);
+                    oldNorm += oldSharp;
+                    newNorm += newSharp;
+
+                    float band = profiles[layer].heightBias +
+                        profiles[layer].amplitude * TerrainNoiseCache.Sample(terrain, worldX, worldZ, profiles[layer], layer);
+                    oldDisplacement += oldSharp * band;
+                    newDisplacement += newSharp * band;
+                }
+
+                if (oldNorm < 1e-6f && newNorm < 1e-6f) continue;
+
+                float oldHeightOffset = oldNorm > 1e-6f ? intensity * oldDisplacement / oldNorm : 0f;
+                float newHeightOffset = newNorm > 1e-6f ? intensity * newDisplacement / newNorm : 0f;
+                float currentHeight = heights[y, x];
+                float target = currentHeight + (newHeightOffset - oldHeightOffset) * inverseSizeY;
+                float newHeight = Mathf.Clamp01(Mathf.Lerp(currentHeight, target, blendFactor));
+
+                if (Mathf.Abs(newHeight - currentHeight) > 1e-7f)
+                {
+                    heights[y, x] = newHeight;
+                    isChanged = true;
+                }
+            }
         }
+
+        if (isChanged)
+        {
+            terrainData.SetHeights(heightXMin, heightZMin, heights);
+            terrainData.SyncHeightmap();
+
+            return new RectInt(heightXMin, heightZMin, regionWidth, regionHeight);
+        }
+
         return default;
     }
 
-    static float FastPow(float v, int p)
+    private static float FastPow(float value, int power)
     {
-        float r = v;
-        for (int i = 1; i < p; i++) r *= v;
-        return r;
+        float result = value;
+
+        for (int i = 1; i < power; i++)
+        {
+            result *= value;
+        }
+
+        return result;
     }
 
-    static float SampleBilinear(float[,,] alphas, RectInt bounds, float amX, float amZ, int layer)
+    private static float SampleBilinear(float[,,] alphas, RectInt bounds, float alphamapX, float alphamapZ, int layer)
     {
-        float lx = amX - bounds.xMin;
-        float lz = amZ - bounds.yMin;
-        int x0 = Mathf.FloorToInt(lx);
-        int z0 = Mathf.FloorToInt(lz);
-        int x1 = x0 + 1;
-        int z1 = z0 + 1;
-        float fx = lx - x0;
-        float fz = lz - z0;
-        x0 = Mathf.Clamp(x0, 0, bounds.width - 1);
-        x1 = Mathf.Clamp(x1, 0, bounds.width - 1);
-        z0 = Mathf.Clamp(z0, 0, bounds.height - 1);
-        z1 = Mathf.Clamp(z1, 0, bounds.height - 1);
-        float w00 = alphas[z0, x0, layer];
-        float w10 = alphas[z0, x1, layer];
-        float w01 = alphas[z1, x0, layer];
-        float w11 = alphas[z1, x1, layer];
-        return Mathf.Lerp(Mathf.Lerp(w00, w10, fx), Mathf.Lerp(w01, w11, fx), fz);
+        float localX = alphamapX - bounds.xMin;
+        float localZ = alphamapZ - bounds.yMin;
+        int xMin = Mathf.FloorToInt(localX);
+        int zMin = Mathf.FloorToInt(localZ);
+        int xMax = xMin + 1;
+        int zMax = zMin + 1;
+        float fractionX = localX - xMin;
+        float fractionZ = localZ - zMin;
+        xMin = Mathf.Clamp(xMin, 0, bounds.width - 1);
+        xMax = Mathf.Clamp(xMax, 0, bounds.width - 1);
+        zMin = Mathf.Clamp(zMin, 0, bounds.height - 1);
+        zMax = Mathf.Clamp(zMax, 0, bounds.height - 1);
+        float weight00 = alphas[zMin, xMin, layer];
+        float weight10 = alphas[zMin, xMax, layer];
+        float weight01 = alphas[zMax, xMin, layer];
+        float weight11 = alphas[zMax, xMax, layer];
+
+        return Mathf.Lerp(Mathf.Lerp(weight00, weight10, fractionX), Mathf.Lerp(weight01, weight11, fractionX), fractionZ);
     }
 }
