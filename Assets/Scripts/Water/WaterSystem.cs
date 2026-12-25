@@ -6,28 +6,41 @@ public class WaterBody
     public float volume;
     public Vector2Int seed;
     public RectInt bounds;
-    public int W, H;
+    public int W;
+    public int H;
     public float[] heights;
-    public byte[] visit, wet, meshWet;
+    public byte[] visit;
+    public byte[] wet;
+    public byte[] meshWet;
     public int[] queue;
     public List<int> wetList = new();
-
-    public float targetLevel, displayLevel, builtLevel = float.NegativeInfinity;
+    public float targetLevel;
+    public float displayLevel;
+    public float builtLevel = float.NegativeInfinity;
     public float spillLevel = float.PositiveInfinity;
     public float capVolume = float.PositiveInfinity;
     public bool spillIsSaddle;
     public bool spillDirty = true;
-    public bool dirty, terrainChanged, meshDirty = true, asleep, hasWet;
+    public bool dirty;
+    public bool terrainChanged;
+    public bool meshDirty = true;
+    public bool asleep;
+    public bool hasWet;
     public bool solved;
     public float lastRebuildTime = -1f;
-    public GameObject go; public MeshFilter mf; public MeshRenderer mr; public Mesh mesh;
-    public List<Vector3> verts = new(4096), normals = new(4096);
+    public GameObject go;
+    public MeshFilter mf;
+    public MeshRenderer mr;
+    public Mesh mesh;
+    public List<Vector3> verts = new(4096);
+    public List<Vector3> normals = new(4096);
     public List<int> tris = new(8192);
     public Dictionary<long, int> vertMap = new(4096);
 
-    public bool Contains(Vector2Int g) =>
-        g.x >= bounds.x && g.x < bounds.xMax && g.y >= bounds.y && g.y < bounds.yMax;
-    public int LocalIndex(Vector2Int g) => (g.y - bounds.y) * W + (g.x - bounds.x);
+    public bool Contains(Vector2Int node) =>
+        node.x >= bounds.x && node.x < bounds.xMax && node.y >= bounds.y && node.y < bounds.yMax;
+
+    public int LocalIndex(Vector2Int node) => (node.y - bounds.y) * W + (node.x - bounds.x);
 }
 
 public class WaterSnapshot
@@ -50,86 +63,127 @@ public class WaterSystem : MonoBehaviour
     public float meshRebuildInterval = 0.07f;
     public int maxMeshRebuildsPerFrame = 3;
 
-    const float LevelEps = 0.0015f;
-    const float CapEps = 0.015f;
-    const float SpillTolerance = 0.02f;
-    const int InitialRadiusNodes = 32;
-    const int BoundsMargin = 8;
+    private const float LevelEps = 0.0015f;
+    private const float CapEps = 0.015f;
+    private const float SpillTolerance = 0.02f;
+    private const int InitialRadiusNodes = 32;
+    private const int BoundsMargin = 8;
 
-    Terrain terrain; TerrainData data; Material material; ActionHistory history;
-    int res; float stepX, stepZ, cellArea; Vector3 tPos;
-    readonly List<WaterBody> bodies = new();
-    float nextSimTime;
-    WaterBody lastTouched;
-    bool sessionActive; WaterSnapshot sessionBefore;
+    private Terrain _terrain;
+    private TerrainData _terrainData;
+    private Material _material;
+    private ActionHistory _history;
+    private int _resolution;
+    private float _stepX;
+    private float _stepZ;
+    private float _cellArea;
+    private Vector3 _terrainPosition;
+    private readonly List<WaterBody> _bodies = new();
+    private float _nextSimTime;
+    private WaterBody _lastTouched;
+    private bool _isSessionActive;
+    private WaterSnapshot _sessionBefore;
 
-    public int BodyCount => bodies.Count;
+    public int BodyCount => _bodies.Count;
+
     public float TotalVolume
     {
-        get { float v = 0; for (int i = 0; i < bodies.Count; i++) v += bodies[i].volume; return v; }
+        get
+        {
+            float total = 0f;
+
+            for (int i = 0; i < _bodies.Count; i++)
+            {
+                total += _bodies[i].volume;
+            }
+
+            return total;
+        }
     }
 
-    public void Initialize(Terrain t, Material mat, ActionHistory hist)
+    public void Initialize(Terrain terrain, Material material, ActionHistory history)
     {
-        terrain = t; data = t.terrainData; material = mat; history = hist;
-        res = data.heightmapResolution;
-        stepX = data.size.x / (res - 1);
-        stepZ = data.size.z / (res - 1);
-        cellArea = stepX * stepZ;
-        tPos = terrain.transform.position;
+        _terrain = terrain;
+        _terrainData = terrain.terrainData;
+        _material = material;
+        _history = history;
+        _resolution = _terrainData.heightmapResolution;
+        _stepX = _terrainData.size.x / (_resolution - 1);
+        _stepZ = _terrainData.size.z / (_resolution - 1);
+        _cellArea = _stepX * _stepZ;
+        _terrainPosition = _terrain.transform.position;
     }
 
-    void OnDestroy() { DestroyAllBodies(); }
+    private void OnDestroy()
+    {
+        DestroyAllBodies();
+    }
 
-    // ================= Public API =================
+    // --- Публичный API ---
 
     public bool Pour(Vector3 worldPos, float volume)
     {
-        if (terrain == null || volume <= 0f) return false;
+        if (_terrain == null || volume <= 0f) return false;
         if (TotalVolume + volume > totalVolumeBudget) return false;
+
         Vector2Int node = WorldToNode(worldPos);
+        WaterBody body = FindBodyAt(node);
+        bool isFromWet = body != null;
 
-        WaterBody b = FindBodyAt(node);
-        bool fromWet = b != null;
-        if (b == null) b = FindNearestBody(node, pourAttachRadiusMeters);
+        if (body == null) body = FindNearestBody(node, pourAttachRadiusMeters);
 
-        if (b != null && IsFull(b))
+        if (body != null && IsFull(body))
         {
-            if (fromWet) return false;
-            b = null;
+            if (isFromWet) return false;
+            body = null;
         }
-        if (b == null)
-        {
-            if (bodies.Count >= maxBodies) return false;
-            b = CreateBody(node, InitialRadiusNodes);
-        }
-        if (IsFull(b)) return false;
 
-        if (b.capVolume < float.PositiveInfinity)
-            volume = Mathf.Min(volume, Mathf.Max(0f, b.capVolume - b.volume));
+        if (body == null)
+        {
+            if (_bodies.Count >= maxBodies) return false;
+            body = CreateBody(node, InitialRadiusNodes);
+        }
+
+        if (IsFull(body)) return false;
+
+        if (body.capVolume < float.PositiveInfinity)
+        {
+            volume = Mathf.Min(volume, Mathf.Max(0f, body.capVolume - body.volume));
+        }
+
         if (volume <= 0f) return false;
 
-        b.volume += volume;
-        b.dirty = true; b.asleep = false;
-        lastTouched = b;
+        body.volume += volume;
+        body.dirty = true;
+        body.asleep = false;
+        _lastTouched = body;
+
         return true;
     }
 
-    bool IsFull(WaterBody b) =>
-        b.solved && b.capVolume < float.PositiveInfinity &&
-        b.volume >= b.capVolume - 1e-3f;
+    private bool IsFull(WaterBody body) =>
+        body.solved && body.capVolume < float.PositiveInfinity &&
+        body.volume >= body.capVolume - 1e-3f;
 
-    public void NotifyTerrainChanged(RectInt r)
+    public void NotifyTerrainChanged(RectInt changedBounds)
     {
-        if (terrain == null || r.width <= 0 || r.height <= 0) return;
-        for (int i = 0; i < bodies.Count; i++)
+        if (_terrain == null || changedBounds.width <= 0 || changedBounds.height <= 0) return;
+
+        for (int i = 0; i < _bodies.Count; i++)
         {
-            WaterBody b = bodies[i];
-            if (b.bounds.xMax < r.x || r.xMax < b.bounds.x ||
-                b.bounds.yMax < r.y || r.yMax < b.bounds.y) continue;
-            RefreshHeights(b, r);
-            b.dirty = true; b.terrainChanged = true; b.asleep = false;
-            b.spillDirty = true;
+            WaterBody body = _bodies[i];
+
+            if (body.bounds.xMax < changedBounds.x || changedBounds.xMax < body.bounds.x ||
+                body.bounds.yMax < changedBounds.y || changedBounds.yMax < body.bounds.y)
+            {
+                continue;
+            }
+
+            RefreshHeights(body, changedBounds);
+            body.dirty = true;
+            body.terrainChanged = true;
+            body.asleep = false;
+            body.spillDirty = true;
         }
     }
 
@@ -138,651 +192,1064 @@ public class WaterSystem : MonoBehaviour
     public WaterSnapshot CaptureSnapshot()
     {
         ProcessDirty();
-        var s = new WaterSnapshot();
-        for (int i = 0; i < bodies.Count; i++)
-            if (bodies[i].volume > 1e-4f) { s.seeds.Add(bodies[i].seed); s.volumes.Add(bodies[i].volume); }
-        return s;
-    }
 
-    public void RestoreSnapshot(WaterSnapshot s)
-    {
-        DestroyAllBodies();
-        if (s != null)
+        var snapshot = new WaterSnapshot();
+
+        for (int i = 0; i < _bodies.Count; i++)
         {
-            for (int i = 0; i < s.seeds.Count; i++)
+            if (_bodies[i].volume > 1e-4f)
             {
-                WaterBody b = CreateBody(s.seeds[i], InitialRadiusNodes);
-                b.volume = s.volumes[i];
-                b.dirty = true;
+                snapshot.seeds.Add(_bodies[i].seed);
+                snapshot.volumes.Add(_bodies[i].volume);
             }
         }
-        ProcessDirty();
-        for (int i = 0; i < bodies.Count; i++)
+
+        return snapshot;
+    }
+
+    public void RestoreSnapshot(WaterSnapshot snapshot)
+    {
+        DestroyAllBodies();
+
+        if (snapshot != null)
         {
-            WaterBody b = bodies[i];
-            b.displayLevel = b.targetLevel;
-            float lvl = Mathf.Max(b.targetLevel, HeightAt(b, b.seed) + 0.003f);
-            WaterMeshBuilder.Build(b, lvl, tPos, stepX, stepZ);
-            b.builtLevel = lvl; b.meshDirty = false; b.lastRebuildTime = Time.time;
-            b.go.transform.localPosition = Vector3.zero;
-            b.go.SetActive(b.mesh.vertexCount > 0);
-            b.asleep = true;
+            for (int i = 0; i < snapshot.seeds.Count; i++)
+            {
+                WaterBody body = CreateBody(snapshot.seeds[i], InitialRadiusNodes);
+                body.volume = snapshot.volumes[i];
+                body.dirty = true;
+            }
         }
-        lastTouched = bodies.Count > 0 ? bodies[bodies.Count - 1] : null;
+
+        ProcessDirty();
+
+        for (int i = 0; i < _bodies.Count; i++)
+        {
+            WaterBody body = _bodies[i];
+            body.displayLevel = body.targetLevel;
+            float level = Mathf.Max(body.targetLevel, HeightAt(body, body.seed) + 0.003f);
+            WaterMeshBuilder.Build(body, level, _terrainPosition, _stepX, _stepZ);
+            body.builtLevel = level;
+            body.meshDirty = false;
+            body.lastRebuildTime = Time.time;
+            body.go.transform.localPosition = Vector3.zero;
+            body.go.SetActive(body.mesh.vertexCount > 0);
+            body.asleep = true;
+        }
+
+        _lastTouched = _bodies.Count > 0 ? _bodies[_bodies.Count - 1] : null;
     }
 
     public void BeginSession()
     {
-        if (sessionActive) return;
-        sessionBefore = CaptureSnapshot();
-        sessionActive = true;
+        if (_isSessionActive) return;
+        _sessionBefore = CaptureSnapshot();
+        _isSessionActive = true;
     }
 
     public void EndSession()
     {
-        if (!sessionActive) return;
-        sessionActive = false;
+        if (!_isSessionActive) return;
+        _isSessionActive = false;
         WaterSnapshot after = CaptureSnapshot();
-        if (!SnapshotsEqual(sessionBefore, after))
-            history?.Add(new WaterAction(this, sessionBefore, after));
-        sessionBefore = null;
+
+        if (!SnapshotsEqual(_sessionBefore, after))
+        {
+            _history?.Add(new WaterAction(this, _sessionBefore, after));
+        }
+
+        _sessionBefore = null;
     }
 
     public void ClearAll()
     {
-        if (bodies.Count == 0) return;
+        if (_bodies.Count == 0) return;
         WaterSnapshot before = CaptureSnapshot();
         DestroyAllBodies();
-        history?.Add(new WaterAction(this, before, CaptureSnapshot()));
+        _history?.Add(new WaterAction(this, before, CaptureSnapshot()));
     }
 
     public void RemoveLast()
     {
-        if (bodies.Count == 0) return;
-        WaterBody b = lastTouched != null && bodies.Contains(lastTouched)
-            ? lastTouched : bodies[bodies.Count - 1];
+        if (_bodies.Count == 0) return;
+        WaterBody body = _lastTouched != null && _bodies.Contains(_lastTouched)
+            ? _lastTouched : _bodies[_bodies.Count - 1];
         WaterSnapshot before = CaptureSnapshot();
-        RemoveBody(b);
-        history?.Add(new WaterAction(this, before, CaptureSnapshot()));
+        RemoveBody(body);
+        _history?.Add(new WaterAction(this, before, CaptureSnapshot()));
     }
 
     public void ClearAllImmediate()
     {
         DestroyAllBodies();
-        sessionActive = false; sessionBefore = null;
+        _isSessionActive = false;
+        _sessionBefore = null;
     }
 
-    // ================= Update =================
+    // --- Обновление кадра ---
 
-    void Update()
+    private void Update()
     {
-        if (terrain == null) return;
+        if (_terrain == null) return;
+        bool isImmediate = false;
 
-        bool immediate = false;
-        for (int i = 0; i < bodies.Count; i++)
-            if (!bodies[i].solved) { immediate = true; break; }
-
-        if (immediate || Time.time >= nextSimTime)
+        for (int i = 0; i < _bodies.Count; i++)
         {
-            nextSimTime = Time.time + simulationInterval;
+            if (!_bodies[i].solved)
+            {
+                isImmediate = true;
+                break;
+            }
+        }
+
+        if (isImmediate || Time.time >= _nextSimTime)
+        {
+            _nextSimTime = Time.time + simulationInterval;
             ProcessDirty();
         }
 
         int rebuilds = 0;
-        float k = 1f - Mathf.Exp(-levelLerpSpeed * Time.deltaTime);
-        for (int i = 0; i < bodies.Count; i++)
+        float lerpFactor = 1f - Mathf.Exp(-levelLerpSpeed * Time.deltaTime);
+
+        for (int i = 0; i < _bodies.Count; i++)
         {
-            WaterBody b = bodies[i];
-            if (b.asleep) continue;
-            if (!b.solved) { b.go.SetActive(false); continue; }
+            WaterBody body = _bodies[i];
 
-            if (Mathf.Abs(b.displayLevel - b.targetLevel) > 0.0005f)
-                b.displayLevel = Mathf.Lerp(b.displayLevel, b.targetLevel, k);
-            else b.displayLevel = b.targetLevel;
+            if (body.asleep) continue;
 
-            bool need = b.meshDirty
-                || b.builtLevel < b.displayLevel - 0.0001f
-                || Mathf.Abs(b.builtLevel - b.targetLevel) > 0.004f;
-
-            float cooldown = b == lastTouched ? meshRebuildInterval * 0.35f : meshRebuildInterval;
-            if (need && rebuilds < maxMeshRebuildsPerFrame &&
-                Time.time - b.lastRebuildTime >= cooldown)
+            if (!body.solved)
             {
-                float buildLevel = Mathf.Max(Mathf.Max(b.displayLevel, b.targetLevel),
-                                             HeightAt(b, b.seed) + 0.003f);
-                WaterMeshBuilder.Build(b, buildLevel, tPos, stepX, stepZ);
-                b.builtLevel = buildLevel; b.meshDirty = false; b.lastRebuildTime = Time.time;
+                body.go.SetActive(false);
+                continue;
+            }
+
+            if (Mathf.Abs(body.displayLevel - body.targetLevel) > 0.0005f)
+            {
+                body.displayLevel = Mathf.Lerp(body.displayLevel, body.targetLevel, lerpFactor);
+            }
+            else
+            {
+                body.displayLevel = body.targetLevel;
+            }
+
+            bool needsRebuild = body.meshDirty
+                || body.builtLevel < body.displayLevel - 0.0001f
+                || Mathf.Abs(body.builtLevel - body.targetLevel) > 0.004f;
+            float cooldown = body == _lastTouched ? meshRebuildInterval * 0.35f : meshRebuildInterval;
+
+            if (needsRebuild && rebuilds < maxMeshRebuildsPerFrame &&
+                Time.time - body.lastRebuildTime >= cooldown)
+            {
+                float buildLevel = Mathf.Max(Mathf.Max(body.displayLevel, body.targetLevel),
+                    HeightAt(body, body.seed) + 0.003f);
+                WaterMeshBuilder.Build(body, buildLevel, _terrainPosition, _stepX, _stepZ);
+                body.builtLevel = buildLevel;
+                body.meshDirty = false;
+                body.lastRebuildTime = Time.time;
                 rebuilds++;
             }
 
-            if (b.builtLevel > -1e30f)
+            if (body.builtLevel > -1e30f)
             {
-                float offset = Mathf.Min(0f, b.displayLevel - b.builtLevel);
-                b.go.transform.localPosition = new Vector3(0f, offset, 0f);
-                b.go.SetActive(b.mesh.vertexCount > 0 || b.volume > 1e-4f);
+                float offset = Mathf.Min(0f, body.displayLevel - body.builtLevel);
+                body.go.transform.localPosition = new Vector3(0f, offset, 0f);
+                body.go.SetActive(body.mesh.vertexCount > 0 || body.volume > 1e-4f);
             }
-            else b.go.SetActive(false);
-
-            if (!b.dirty && !b.meshDirty && b.displayLevel == b.targetLevel &&
-                Mathf.Abs(b.builtLevel - b.targetLevel) < 0.0005f)
-                b.asleep = true;
-        }
-    }
-
-    // ================= Симуляция =================
-
-    void ProcessDirty()
-    {
-        int guard = 0; bool any = true;
-        while (any && guard++ < 64)
-        {
-            any = false;
-            for (int i = bodies.Count - 1; i >= 0; i--)
+            else
             {
-                WaterBody b = bodies[i];
-                if (!b.dirty) continue;
-                any = true;
-                Recompute(b);
+                body.go.SetActive(false);
+            }
+
+            if (!body.dirty && !body.meshDirty && body.displayLevel == body.targetLevel &&
+                Mathf.Abs(body.builtLevel - body.targetLevel) < 0.0005f)
+            {
+                body.asleep = true;
             }
         }
     }
 
-    void Recompute(WaterBody b)
-    {
-        b.dirty = false; b.asleep = false;
-        if (b.volume <= 1e-4f) { RemoveBody(b); return; }
+    // --- Симуляция ---
 
-        if (b.hasWet && b.wetList.Count > 0)
+    private void ProcessDirty()
+    {
+        int guard = 0;
+        bool hasDirty = true;
+
+        while (hasDirty && guard++ < 64)
         {
-            float best = float.PositiveInfinity; int bestIdx = b.wetList[0];
-            for (int i = 0; i < b.wetList.Count; i++)
+            hasDirty = false;
+
+            for (int i = _bodies.Count - 1; i >= 0; i--)
             {
-                int idx = b.wetList[i];
-                if (b.heights[idx] < best) { best = b.heights[idx]; bestIdx = idx; }
+                WaterBody body = _bodies[i];
+
+                if (!body.dirty) continue;
+
+                hasDirty = true;
+                Recompute(body);
             }
-            b.seed = new Vector2Int(b.bounds.x + bestIdx % b.W, b.bounds.y + bestIdx / b.W);
+        }
+    }
+
+    private void Recompute(WaterBody body)
+    {
+        body.dirty = false;
+        body.asleep = false;
+
+        if (body.volume <= 1e-4f)
+        {
+            RemoveBody(body);
+
+            return;
+        }
+
+        if (body.hasWet && body.wetList.Count > 0)
+        {
+            float bestHeight = float.PositiveInfinity;
+            int bestIndex = body.wetList[0];
+
+            for (int i = 0; i < body.wetList.Count; i++)
+            {
+                int index = body.wetList[i];
+
+                if (body.heights[index] < bestHeight)
+                {
+                    bestHeight = body.heights[index];
+                    bestIndex = index;
+                }
+            }
+
+            body.seed = new Vector2Int(body.bounds.x + bestIndex % body.W, body.bounds.y + bestIndex / body.W);
         }
         else
         {
-            DescendSeed(b);
+            DescendSeed(body);
         }
 
-        if (b.terrainChanged && b.hasWet && TrySplit(b)) return;
-        b.terrainChanged = false;
+        if (body.terrainChanged && body.hasWet && TrySplit(body)) return;
+
+        body.terrainChanged = false;
 
         for (int attempt = 0; attempt < 6; attempt++)
         {
-            if (b.spillDirty)
+            if (body.spillDirty)
             {
-                b.spillDirty = false;
+                body.spillDirty = false;
 
                 // Истинная кромка: расширяем окно, пока уровень выхода растёт
-                float s = FindEscapeLevel(b);
-                while (CanGrow(b))
+                float escapeLevel = FindEscapeLevel(body);
+
+                while (CanGrow(body))
                 {
-                    Grow(b);
-                    b.spillDirty = false;
-                    float s2 = FindEscapeLevel(b);
-                    if (s2 <= s + SpillTolerance) { s = s2; break; }
-                    s = s2;
+                    Grow(body);
+                    body.spillDirty = false;
+                    float nextEscapeLevel = FindEscapeLevel(body);
+
+                    if (nextEscapeLevel <= escapeLevel + SpillTolerance)
+                    {
+                        escapeLevel = nextEscapeLevel;
+                        break;
+                    }
+
+                    escapeLevel = nextEscapeLevel;
                 }
-                b.spillLevel = s;
-                b.spillIsSaddle = s < float.PositiveInfinity;
+
+                body.spillLevel = escapeLevel;
+                body.spillIsSaddle = escapeLevel < float.PositiveInfinity;
 
                 // Поджимаем окно под бассейн, СОХРАНЯЯ найденный предел
-                if (b.spillIsSaddle)
+                if (body.spillIsSaddle)
                 {
-                    EvalVolume(b, s - CapEps, false, out _);
-                    int minx = int.MaxValue, maxx = int.MinValue;
-                    int minz = int.MaxValue, maxz = int.MinValue;
-                    for (int i = 0; i < b.visit.Length; i++)
+                    EvalVolume(body, escapeLevel - CapEps, false, out _);
+                    int minX = int.MaxValue;
+                    int maxX = int.MinValue;
+                    int minZ = int.MaxValue;
+                    int maxZ = int.MinValue;
+
+                    for (int i = 0; i < body.visit.Length; i++)
                     {
-                        if (b.visit[i] == 0) continue;
-                        int x = i % b.W, z = i / b.W;
-                        if (x < minx) minx = x;
-                        if (x > maxx) maxx = x;
-                        if (z < minz) minz = z;
-                        if (z > maxz) maxz = z;
+                        if (body.visit[i] == 0) continue;
+
+                        int x = i % body.W;
+                        int z = i / body.W;
+
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (z < minZ) minZ = z;
+                        if (z > maxZ) maxZ = z;
                     }
-                    if (maxx >= minx && maxz >= minz)
+
+                    if (maxX >= minX && maxZ >= minZ)
                     {
-                        int sx = b.seed.x - b.bounds.x;
-                        int sz = b.seed.y - b.bounds.y;
-                        int needR = Mathf.Max(
-                            Mathf.Max(sx - minx, maxx - sx),
-                            Mathf.Max(sz - minz, maxz - sz)) + BoundsMargin;
-                        if (needR * 2 + 1 < Mathf.Min(b.W, b.H) * 0.8f)
+                        int seedX = body.seed.x - body.bounds.x;
+                        int seedZ = body.seed.y - body.bounds.y;
+                        int needRadius = Mathf.Max(
+                            Mathf.Max(seedX - minX, maxX - seedX),
+                            Mathf.Max(seedZ - minZ, maxZ - seedZ)) + BoundsMargin;
+
+                        if (needRadius * 2 + 1 < Mathf.Min(body.W, body.H) * 0.8f)
                         {
-                            SetBounds(b, b.seed, needR);
-                            b.spillDirty = false;
-                            b.spillLevel = s;
-                            b.spillIsSaddle = true;
+                            SetBounds(body, body.seed, needRadius);
+                            body.spillDirty = false;
+                            body.spillLevel = escapeLevel;
+                            body.spillIsSaddle = true;
                         }
                     }
                 }
             }
 
-            if (b.spillIsSaddle)
+            if (body.spillIsSaddle)
             {
-                b.capVolume = EvalVolume(b, b.spillLevel - CapEps, false, out _);
-                if (b.volume > b.capVolume) b.volume = b.capVolume;
+                body.capVolume = EvalVolume(body, body.spillLevel - CapEps, false, out _);
+
+                if (body.volume > body.capVolume) body.volume = body.capVolume;
             }
             else
             {
-                b.capVolume = float.PositiveInfinity;
+                body.capVolume = float.PositiveInfinity;
             }
 
-            float lo = HeightAt(b, b.seed);
-            float maxH = lo;
-            for (int i = 0; i < b.heights.Length; i++)
-                if (b.heights[i] > maxH) maxH = b.heights[i];
-            float hi = maxH + 0.01f;
-            bool edge;
-            float vHi = EvalVolume(b, hi, false, out edge);
+            float low = HeightAt(body, body.seed);
+            float maxHeight = low;
 
-            if (vHi < b.volume)
+            for (int i = 0; i < body.heights.Length; i++)
             {
-                if (CanGrow(b)) { Grow(b); continue; }
-                float lvl = hi + (b.volume - vHi) / (b.W * b.H * cellArea);
-                EvalVolume(b, lvl, true, out edge);
-                FinishRecompute(b, lvl);
+                if (body.heights[i] > maxHeight) maxHeight = body.heights[i];
+            }
+
+            float high = maxHeight + 0.01f;
+            bool isEdgeTouch;
+            float volumeHigh = EvalVolume(body, high, false, out isEdgeTouch);
+
+            if (volumeHigh < body.volume)
+            {
+                if (CanGrow(body))
+                {
+                    Grow(body);
+                    continue;
+                }
+
+                float level = high + (body.volume - volumeHigh) / (body.W * body.H * _cellArea);
+                EvalVolume(body, level, true, out isEdgeTouch);
+                FinishRecompute(body, level);
+
                 return;
             }
 
-            for (int it = 0; it < 24 && hi - lo > LevelEps; it++)
+            for (int iteration = 0; iteration < 24 && high - low > LevelEps; iteration++)
             {
-                float mid = (lo + hi) * 0.5f;
-                if (EvalVolume(b, mid, false, out edge) < b.volume) lo = mid; else hi = mid;
+                float mid = (low + high) * 0.5f;
+
+                if (EvalVolume(body, mid, false, out isEdgeTouch) < body.volume)
+                {
+                    low = mid;
+                }
+                else
+                {
+                    high = mid;
+                }
             }
-            float level = hi;
-            EvalVolume(b, level, true, out edge);
 
-            if (edge && CanGrow(b)) { Grow(b); continue; }
+            float solvedLevel = high;
+            EvalVolume(body, solvedLevel, true, out isEdgeTouch);
 
-            FinishRecompute(b, level);
+            if (isEdgeTouch && CanGrow(body))
+            {
+                Grow(body);
+                continue;
+            }
+
+            FinishRecompute(body, solvedLevel);
+
             return;
         }
     }
 
     // Уровень, на котором вода от seed впервые доходит до края окна
-    float FindEscapeLevel(WaterBody b)
+    private float FindEscapeLevel(WaterBody body)
     {
-        float lo = HeightAt(b, b.seed);
-        float hi = lo;
-        for (int i = 0; i < b.heights.Length; i++)
-            if (b.heights[i] > hi) hi = b.heights[i];
-        hi += 0.01f;
+        float low = HeightAt(body, body.seed);
+        float high = low;
 
-        EvalVolume(b, hi, false, out bool edge);
-        if (!edge) return float.PositiveInfinity;
-
-        for (int it = 0; it < 22 && hi - lo > 0.002f; it++)
+        for (int i = 0; i < body.heights.Length; i++)
         {
-            float mid = (lo + hi) * 0.5f;
-            EvalVolume(b, mid, false, out edge);
-            if (edge) hi = mid; else lo = mid;
+            if (body.heights[i] > high) high = body.heights[i];
         }
-        return hi;
+
+        high += 0.01f;
+        EvalVolume(body, high, false, out bool isEdgeTouch);
+
+        if (!isEdgeTouch) return float.PositiveInfinity;
+
+        for (int iteration = 0; iteration < 22 && high - low > 0.002f; iteration++)
+        {
+            float mid = (low + high) * 0.5f;
+            EvalVolume(body, mid, false, out isEdgeTouch);
+
+            if (isEdgeTouch)
+            {
+                high = mid;
+            }
+            else
+            {
+                low = mid;
+            }
+        }
+
+        return high;
     }
 
-    void FinishRecompute(WaterBody b, float level)
+    private void FinishRecompute(WaterBody body, float level)
     {
-        b.targetLevel = level;
-        b.hasWet = b.wetList.Count > 0;
-        b.meshDirty = true;
-        if (!b.solved) { b.displayLevel = level; b.solved = true; }
-        MergePass(b);
+        body.targetLevel = level;
+        body.hasWet = body.wetList.Count > 0;
+        body.meshDirty = true;
+
+        if (!body.solved)
+        {
+            body.displayLevel = level;
+            body.solved = true;
+        }
+
+        MergePass(body);
     }
 
     // Жадный спуск по склону: seed остаётся в СВОЕЙ впадине
-    void DescendSeed(WaterBody b)
+    private void DescendSeed(WaterBody body)
     {
-        int W = b.W, H = b.H;
-        int idx = b.LocalIndex(b.seed);
+        int width = body.W;
+        int height = body.H;
+        int index = body.LocalIndex(body.seed);
+
         for (int guard = 0; guard < 8192; guard++)
         {
-            int x = idx % W, z = idx / W;
-            int best = idx;
-            float bestH = b.heights[idx];
-            if (x > 0 && b.heights[idx - 1] < bestH) { best = idx - 1; bestH = b.heights[idx - 1]; }
-            if (x < W - 1 && b.heights[idx + 1] < bestH) { best = idx + 1; bestH = b.heights[idx + 1]; }
-            if (z > 0 && b.heights[idx - W] < bestH) { best = idx - W; bestH = b.heights[idx - W]; }
-            if (z < H - 1 && b.heights[idx + W] < bestH) { best = idx + W; bestH = b.heights[idx + W]; }
-            if (best == idx) break;
-            idx = best;
+            int x = index % width;
+            int z = index / width;
+            int best = index;
+            float bestHeight = body.heights[index];
+
+            if (x > 0 && body.heights[index - 1] < bestHeight)
+            {
+                best = index - 1;
+                bestHeight = body.heights[index - 1];
+            }
+
+            if (x < width - 1 && body.heights[index + 1] < bestHeight)
+            {
+                best = index + 1;
+                bestHeight = body.heights[index + 1];
+            }
+
+            if (z > 0 && body.heights[index - width] < bestHeight)
+            {
+                best = index - width;
+                bestHeight = body.heights[index - width];
+            }
+
+            if (z < height - 1 && body.heights[index + width] < bestHeight)
+            {
+                best = index + width;
+                bestHeight = body.heights[index + width];
+            }
+
+            if (best == index) break;
+
+            index = best;
         }
-        b.seed = new Vector2Int(b.bounds.x + idx % W, b.bounds.y + idx / W);
+
+        body.seed = new Vector2Int(body.bounds.x + index % width, body.bounds.y + index / width);
     }
 
-    float EvalVolume(WaterBody b, float level, bool writeMask, out bool edgeTouch)
+    private float EvalVolume(WaterBody body, float level, bool writeMask, out bool edgeTouch)
     {
         edgeTouch = false;
-        byte[] vis = writeMask ? b.wet : b.visit;
-        System.Array.Clear(vis, 0, vis.Length);
-        if (writeMask) b.wetList.Clear();
-        int seedIdx = b.LocalIndex(b.seed);
-        if (b.heights[seedIdx] >= level) return 0f;
+        byte[] visitMask = writeMask ? body.wet : body.visit;
+        System.Array.Clear(visitMask, 0, visitMask.Length);
 
-        int head = 0, tail = 0;
-        b.queue[tail++] = seedIdx; vis[seedIdx] = 1;
-        float vol = 0f;
-        int W = b.W, H = b.H;
+        if (writeMask) body.wetList.Clear();
+
+        int seedIndex = body.LocalIndex(body.seed);
+
+        if (body.heights[seedIndex] >= level) return 0f;
+
+        int head = 0;
+        int tail = 0;
+        body.queue[tail++] = seedIndex;
+        visitMask[seedIndex] = 1;
+        float volume = 0f;
+        int width = body.W;
+        int height = body.H;
+
         while (head < tail)
         {
-            int idx = b.queue[head++];
-            int x = idx % W, z = idx / W;
-            vol += (level - b.heights[idx]) * cellArea;
-            if (writeMask) b.wetList.Add(idx);
-            if (x == 0 || x == W - 1 || z == 0 || z == H - 1) edgeTouch = true;
-            if (x > 0) { int n = idx - 1; if (vis[n] == 0 && b.heights[n] < level) { vis[n] = 1; b.queue[tail++] = n; } }
-            if (x < W - 1) { int n = idx + 1; if (vis[n] == 0 && b.heights[n] < level) { vis[n] = 1; b.queue[tail++] = n; } }
-            if (z > 0) { int n = idx - W; if (vis[n] == 0 && b.heights[n] < level) { vis[n] = 1; b.queue[tail++] = n; } }
-            if (z < H - 1) { int n = idx + W; if (vis[n] == 0 && b.heights[n] < level) { vis[n] = 1; b.queue[tail++] = n; } }
+            int index = body.queue[head++];
+            int x = index % width;
+            int z = index / width;
+            volume += (level - body.heights[index]) * _cellArea;
+
+            if (writeMask) body.wetList.Add(index);
+
+            if (x == 0 || x == width - 1 || z == 0 || z == height - 1) edgeTouch = true;
+
+            if (x > 0)
+            {
+                int neighbor = index - 1;
+
+                if (visitMask[neighbor] == 0 && body.heights[neighbor] < level)
+                {
+                    visitMask[neighbor] = 1;
+                    body.queue[tail++] = neighbor;
+                }
+            }
+
+            if (x < width - 1)
+            {
+                int neighbor = index + 1;
+
+                if (visitMask[neighbor] == 0 && body.heights[neighbor] < level)
+                {
+                    visitMask[neighbor] = 1;
+                    body.queue[tail++] = neighbor;
+                }
+            }
+
+            if (z > 0)
+            {
+                int neighbor = index - width;
+
+                if (visitMask[neighbor] == 0 && body.heights[neighbor] < level)
+                {
+                    visitMask[neighbor] = 1;
+                    body.queue[tail++] = neighbor;
+                }
+            }
+
+            if (z < height - 1)
+            {
+                int neighbor = index + width;
+
+                if (visitMask[neighbor] == 0 && body.heights[neighbor] < level)
+                {
+                    visitMask[neighbor] = 1;
+                    body.queue[tail++] = neighbor;
+                }
+            }
         }
-        return vol;
+
+        return volume;
     }
 
-    int TouchCount(WaterBody a, WaterBody o, int need = 3)
+    private int TouchCount(WaterBody body, WaterBody other, int need = 3)
     {
         int count = 0;
-        for (int i = 0; i < a.wetList.Count; i++)
+
+        for (int i = 0; i < body.wetList.Count; i++)
         {
-            int idx = a.wetList[i];
-            int gx = a.bounds.x + idx % a.W, gz = a.bounds.y + idx / a.W;
+            int index = body.wetList[i];
+            int globalX = body.bounds.x + index % body.W;
+            int globalZ = body.bounds.y + index / body.W;
+
             for (int dz = -1; dz <= 1; dz++)
+            {
                 for (int dx = -1; dx <= 1; dx++)
                 {
                     if (dx != 0 && dz != 0) continue;
-                    var g = new Vector2Int(gx + dx, gz + dz);
-                    if (!o.Contains(g)) continue;
-                    if (o.wet[o.LocalIndex(g)] != 0)
+
+                    var node = new Vector2Int(globalX + dx, globalZ + dz);
+
+                    if (!other.Contains(node)) continue;
+
+                    if (other.wet[other.LocalIndex(node)] != 0)
                     {
                         count++;
+
                         if (count >= need) return count;
                     }
                 }
+            }
         }
+
         return count;
     }
 
-    bool TrySplit(WaterBody b)
+    private bool TrySplit(WaterBody body)
     {
-        float oldLevel = b.targetLevel;
-        var comps = new List<List<int>>();
-        System.Array.Clear(b.visit, 0, b.visit.Length);
-        for (int i = 0; i < b.wetList.Count; i++)
+        float oldLevel = body.targetLevel;
+        var components = new List<List<int>>();
+        System.Array.Clear(body.visit, 0, body.visit.Length);
+
+        for (int i = 0; i < body.wetList.Count; i++)
         {
-            int idx = b.wetList[i];
-            if (b.visit[idx] != 0 || b.heights[idx] >= oldLevel) continue;
-            var comp = new List<int>();
-            int head = 0, tail = 0;
-            b.queue[tail++] = idx; b.visit[idx] = 1;
+            int index = body.wetList[i];
+
+            if (body.visit[index] != 0 || body.heights[index] >= oldLevel) continue;
+
+            var component = new List<int>();
+            int head = 0;
+            int tail = 0;
+            body.queue[tail++] = index;
+            body.visit[index] = 1;
+
             while (head < tail)
             {
-                int cur = b.queue[head++]; comp.Add(cur);
-                int x = cur % b.W, z = cur / b.W;
-                if (x > 0) { int n = cur - 1; if (b.visit[n] == 0 && b.wet[n] != 0 && b.heights[n] < oldLevel) { b.visit[n] = 1; b.queue[tail++] = n; } }
-                if (x < b.W - 1) { int n = cur + 1; if (b.visit[n] == 0 && b.wet[n] != 0 && b.heights[n] < oldLevel) { b.visit[n] = 1; b.queue[tail++] = n; } }
-                if (z > 0) { int n = cur - b.W; if (b.visit[n] == 0 && b.wet[n] != 0 && b.heights[n] < oldLevel) { b.visit[n] = 1; b.queue[tail++] = n; } }
-                if (z < b.H - 1) { int n = cur + b.W; if (b.visit[n] == 0 && b.wet[n] != 0 && b.heights[n] < oldLevel) { b.visit[n] = 1; b.queue[tail++] = n; } }
+                int current = body.queue[head++];
+                component.Add(current);
+                int x = current % body.W;
+                int z = current / body.W;
+
+                if (x > 0)
+                {
+                    int neighbor = current - 1;
+
+                    if (body.visit[neighbor] == 0 && body.wet[neighbor] != 0 && body.heights[neighbor] < oldLevel)
+                    {
+                        body.visit[neighbor] = 1;
+                        body.queue[tail++] = neighbor;
+                    }
+                }
+
+                if (x < body.W - 1)
+                {
+                    int neighbor = current + 1;
+
+                    if (body.visit[neighbor] == 0 && body.wet[neighbor] != 0 && body.heights[neighbor] < oldLevel)
+                    {
+                        body.visit[neighbor] = 1;
+                        body.queue[tail++] = neighbor;
+                    }
+                }
+
+                if (z > 0)
+                {
+                    int neighbor = current - body.W;
+
+                    if (body.visit[neighbor] == 0 && body.wet[neighbor] != 0 && body.heights[neighbor] < oldLevel)
+                    {
+                        body.visit[neighbor] = 1;
+                        body.queue[tail++] = neighbor;
+                    }
+                }
+
+                if (z < body.H - 1)
+                {
+                    int neighbor = current + body.W;
+
+                    if (body.visit[neighbor] == 0 && body.wet[neighbor] != 0 && body.heights[neighbor] < oldLevel)
+                    {
+                        body.visit[neighbor] = 1;
+                        body.queue[tail++] = neighbor;
+                    }
+                }
             }
-            comps.Add(comp);
+
+            components.Add(component);
         }
-        if (comps.Count <= 1) return false;
+
+        if (components.Count <= 1) return false;
 
         float totalCap = 0f;
-        var caps = new float[comps.Count];
-        for (int c = 0; c < comps.Count; c++)
+        var caps = new float[components.Count];
+
+        for (int componentIndex = 0; componentIndex < components.Count; componentIndex++)
         {
-            for (int i = 0; i < comps[c].Count; i++)
-                caps[c] += (oldLevel - b.heights[comps[c][i]]) * cellArea;
-            totalCap += caps[c];
+            for (int i = 0; i < components[componentIndex].Count; i++)
+            {
+                caps[componentIndex] += (oldLevel - body.heights[components[componentIndex][i]]) * _cellArea;
+            }
+
+            totalCap += caps[componentIndex];
         }
+
         if (totalCap <= 1e-6f) return false;
 
-        for (int c = 0; c < comps.Count; c++)
+        for (int componentIndex = 0; componentIndex < components.Count; componentIndex++)
         {
-            float share = b.volume * caps[c] / totalCap;
+            float share = body.volume * caps[componentIndex] / totalCap;
+
             if (share <= 1e-4f) continue;
-            float best = float.PositiveInfinity; int bestIdx = comps[c][0];
-            int minx = int.MaxValue, maxx = int.MinValue, minz = int.MaxValue, maxz = int.MinValue;
-            for (int i = 0; i < comps[c].Count; i++)
+
+            float bestHeight = float.PositiveInfinity;
+            int bestIndex = components[componentIndex][0];
+            int minX = int.MaxValue;
+            int maxX = int.MinValue;
+            int minZ = int.MaxValue;
+            int maxZ = int.MinValue;
+
+            for (int i = 0; i < components[componentIndex].Count; i++)
             {
-                int idx = comps[c][i]; int x = idx % b.W, z = idx / b.W;
-                if (b.heights[idx] < best) { best = b.heights[idx]; bestIdx = idx; }
-                if (x < minx) minx = x; if (x > maxx) maxx = x;
-                if (z < minz) minz = z; if (z > maxz) maxz = z;
+                int index = components[componentIndex][i];
+                int x = index % body.W;
+                int z = index / body.W;
+
+                if (body.heights[index] < bestHeight)
+                {
+                    bestHeight = body.heights[index];
+                    bestIndex = index;
+                }
+
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (z < minZ) minZ = z;
+                if (z > maxZ) maxZ = z;
             }
-            var seed = new Vector2Int(b.bounds.x + bestIdx % b.W, b.bounds.y + bestIdx / b.W);
-            WaterBody nb = CreateBody(seed, InitialRadiusNodes);
-            int r = Mathf.Max(maxx - minx, maxz - minz) / 2 + BoundsMargin;
-            SetBounds(nb, seed, r);
-            nb.volume = share;
-            nb.displayLevel = oldLevel;
-            nb.dirty = true;
+
+            var seed = new Vector2Int(body.bounds.x + bestIndex % body.W, body.bounds.y + bestIndex / body.W);
+            WaterBody newBody = CreateBody(seed, InitialRadiusNodes);
+            int radius = Mathf.Max(maxX - minX, maxZ - minZ) / 2 + BoundsMargin;
+            SetBounds(newBody, seed, radius);
+            newBody.volume = share;
+            newBody.displayLevel = oldLevel;
+            newBody.dirty = true;
         }
-        RemoveBody(b);
+
+        RemoveBody(body);
+
         return true;
     }
 
-    void MergePass(WaterBody b)
+    private void MergePass(WaterBody body)
     {
-        if (!b.hasWet) return;
-        for (int i = bodies.Count - 1; i >= 0; i--)
+        if (!body.hasWet) return;
+
+        for (int i = _bodies.Count - 1; i >= 0; i--)
         {
-            WaterBody o = bodies[i];
-            if (o == b || !o.hasWet) continue;
-            if (b.bounds.xMax + 1 < o.bounds.x || o.bounds.xMax + 1 < b.bounds.x ||
-                b.bounds.yMax + 1 < o.bounds.y || o.bounds.yMax + 1 < b.bounds.y) continue;
-            if (TouchCount(b, o) < 3) continue;
+            WaterBody other = _bodies[i];
+
+            if (other == body || !other.hasWet) continue;
+
+            if (body.bounds.xMax + 1 < other.bounds.x || other.bounds.xMax + 1 < body.bounds.x ||
+                body.bounds.yMax + 1 < other.bounds.y || other.bounds.yMax + 1 < body.bounds.y)
+            {
+                continue;
+            }
+
+            if (TouchCount(body, other) < 3) continue;
 
             RectInt union = new RectInt(
-                Mathf.Min(b.bounds.x, o.bounds.x),
-                Mathf.Min(b.bounds.y, o.bounds.y),
-                Mathf.Max(b.bounds.xMax, o.bounds.xMax) - Mathf.Min(b.bounds.x, o.bounds.x),
-                Mathf.Max(b.bounds.yMax, o.bounds.yMax) - Mathf.Min(b.bounds.y, o.bounds.y));
+                Mathf.Min(body.bounds.x, other.bounds.x),
+                Mathf.Min(body.bounds.y, other.bounds.y),
+                Mathf.Max(body.bounds.xMax, other.bounds.xMax) - Mathf.Min(body.bounds.x, other.bounds.x),
+                Mathf.Max(body.bounds.yMax, other.bounds.yMax) - Mathf.Min(body.bounds.y, other.bounds.y));
+            float maxDisplay = Mathf.Max(body.displayLevel, other.displayLevel);
+            body.volume += other.volume;
 
-            float maxDisplay = Mathf.Max(b.displayLevel, o.displayLevel);
+            if (HeightAt(other, other.seed) < HeightAt(body, body.seed)) body.seed = other.seed;
 
-            b.volume += o.volume;
-            if (HeightAt(o, o.seed) < HeightAt(b, b.seed)) b.seed = o.seed;
-            RemoveBody(o);
-            SetBoundsRect(b, union);
+            RemoveBody(other);
+            SetBoundsRect(body, union);
+            body.displayLevel = maxDisplay;
+            body.capVolume = float.PositiveInfinity;
+            body.dirty = true;
+            body.terrainChanged = false;
+            _lastTouched = body;
 
-            b.displayLevel = maxDisplay;
-            b.capVolume = float.PositiveInfinity;
-            b.dirty = true; b.terrainChanged = false;
-            lastTouched = b;
             return;
         }
     }
 
-    // ================= Инфраструктура =================
+    // --- Инфраструктура ---
 
-    Vector2Int WorldToNode(Vector3 w)
+    private Vector2Int WorldToNode(Vector3 worldPos)
     {
-        int x = Mathf.Clamp(Mathf.RoundToInt((w.x - tPos.x) / stepX), 0, res - 1);
-        int z = Mathf.Clamp(Mathf.RoundToInt((w.z - tPos.z) / stepZ), 0, res - 1);
+        int x = Mathf.Clamp(Mathf.RoundToInt((worldPos.x - _terrainPosition.x) / _stepX), 0, _resolution - 1);
+        int z = Mathf.Clamp(Mathf.RoundToInt((worldPos.z - _terrainPosition.z) / _stepZ), 0, _resolution - 1);
+
         return new Vector2Int(x, z);
     }
 
-    WaterBody FindBodyAt(Vector2Int node)
+    private WaterBody FindBodyAt(Vector2Int node)
     {
-        for (int i = bodies.Count - 1; i >= 0; i--)
+        for (int i = _bodies.Count - 1; i >= 0; i--)
         {
-            WaterBody b = bodies[i];
-            if (!b.hasWet) { if (b.seed == node) return b; continue; }
+            WaterBody body = _bodies[i];
+
+            if (!body.hasWet)
+            {
+                if (body.seed == node) return body;
+                continue;
+            }
+
             for (int dz = -2; dz <= 2; dz++)
+            {
                 for (int dx = -2; dx <= 2; dx++)
                 {
-                    var g = new Vector2Int(node.x + dx, node.y + dz);
-                    if (b.Contains(g) && b.wet[b.LocalIndex(g)] != 0) return b;
+                    var candidate = new Vector2Int(node.x + dx, node.y + dz);
+
+                    if (body.Contains(candidate) && body.wet[body.LocalIndex(candidate)] != 0) return body;
                 }
+            }
         }
+
         return null;
     }
 
-    WaterBody FindNearestBody(Vector2Int node, float radiusMeters)
+    private WaterBody FindNearestBody(Vector2Int node, float radiusMeters)
     {
         WaterBody best = null;
-        float bestDist = float.PositiveInfinity;
-        int marginNodes = Mathf.CeilToInt(radiusMeters / Mathf.Min(stepX, stepZ));
+        float bestDistance = float.PositiveInfinity;
+        int marginNodes = Mathf.CeilToInt(radiusMeters / Mathf.Min(_stepX, _stepZ));
 
-        for (int i = 0; i < bodies.Count; i++)
+        for (int i = 0; i < _bodies.Count; i++)
         {
-            WaterBody b = bodies[i];
-            if (node.x < b.bounds.x - marginNodes || node.x >= b.bounds.xMax + marginNodes ||
-                node.y < b.bounds.y - marginNodes || node.y >= b.bounds.yMax + marginNodes)
-                continue;
-            if (!ConnectsToBody(b, node)) continue;
+            WaterBody body = _bodies[i];
 
-            float dx = (b.seed.x - node.x) * stepX;
-            float dz = (b.seed.y - node.y) * stepZ;
-            float dist = dx * dx + dz * dz;
-            if (dist < bestDist) { bestDist = dist; best = b; }
+            if (node.x < body.bounds.x - marginNodes || node.x >= body.bounds.xMax + marginNodes ||
+                node.y < body.bounds.y - marginNodes || node.y >= body.bounds.yMax + marginNodes)
+            {
+                continue;
+            }
+
+            if (!ConnectsToBody(body, node)) continue;
+
+            float dx = (body.seed.x - node.x) * _stepX;
+            float dz = (body.seed.y - node.y) * _stepZ;
+            float distance = dx * dx + dz * dz;
+
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = body;
+            }
         }
+
         return best;
     }
 
-    bool ConnectsToBody(WaterBody b, Vector2Int node)
+    private bool ConnectsToBody(WaterBody body, Vector2Int node)
     {
-        if (!b.Contains(node)) return false;
-        int nodeIdx = b.LocalIndex(node);
-        float lvl = Mathf.Max(b.targetLevel, b.heights[nodeIdx]) + 0.02f;
+        if (!body.Contains(node)) return false;
+        int nodeIndex = body.LocalIndex(node);
+        float level = Mathf.Max(body.targetLevel, body.heights[nodeIndex]) + 0.02f;
+        System.Array.Clear(body.visit, 0, body.visit.Length);
+        int head = 0;
+        int tail = 0;
+        body.queue[tail++] = nodeIndex;
+        body.visit[nodeIndex] = 1;
+        int width = body.W;
+        int height = body.H;
 
-        System.Array.Clear(b.visit, 0, b.visit.Length);
-        int head = 0, tail = 0;
-        b.queue[tail++] = nodeIdx; b.visit[nodeIdx] = 1;
-        int W = b.W, H = b.H;
         while (head < tail)
         {
-            int idx = b.queue[head++];
-            if (b.wet[idx] != 0) return true;
-            int x = idx % W, z = idx / W;
-            if (x > 0) { int n = idx - 1; if (b.visit[n] == 0 && b.heights[n] < lvl) { b.visit[n] = 1; b.queue[tail++] = n; } }
-            if (x < W - 1) { int n = idx + 1; if (b.visit[n] == 0 && b.heights[n] < lvl) { b.visit[n] = 1; b.queue[tail++] = n; } }
-            if (z > 0) { int n = idx - W; if (b.visit[n] == 0 && b.heights[n] < lvl) { b.visit[n] = 1; b.queue[tail++] = n; } }
-            if (z < H - 1) { int n = idx + W; if (b.visit[n] == 0 && b.heights[n] < lvl) { b.visit[n] = 1; b.queue[tail++] = n; } }
+            int index = body.queue[head++];
+
+            if (body.wet[index] != 0) return true;
+
+            int x = index % width;
+            int z = index / width;
+
+            if (x > 0)
+            {
+                int neighbor = index - 1;
+
+                if (body.visit[neighbor] == 0 && body.heights[neighbor] < level)
+                {
+                    body.visit[neighbor] = 1;
+                    body.queue[tail++] = neighbor;
+                }
+            }
+
+            if (x < width - 1)
+            {
+                int neighbor = index + 1;
+
+                if (body.visit[neighbor] == 0 && body.heights[neighbor] < level)
+                {
+                    body.visit[neighbor] = 1;
+                    body.queue[tail++] = neighbor;
+                }
+            }
+
+            if (z > 0)
+            {
+                int neighbor = index - width;
+
+                if (body.visit[neighbor] == 0 && body.heights[neighbor] < level)
+                {
+                    body.visit[neighbor] = 1;
+                    body.queue[tail++] = neighbor;
+                }
+            }
+
+            if (z < height - 1)
+            {
+                int neighbor = index + width;
+
+                if (body.visit[neighbor] == 0 && body.heights[neighbor] < level)
+                {
+                    body.visit[neighbor] = 1;
+                    body.queue[tail++] = neighbor;
+                }
+            }
         }
+
         return false;
     }
 
-    WaterBody CreateBody(Vector2Int seed, int radius)
+    private WaterBody CreateBody(Vector2Int seed, int radius)
     {
-        var b = new WaterBody { seed = seed };
-        SetBounds(b, seed, radius);
-        b.go = new GameObject("WaterBody");
-        b.go.transform.SetParent(terrain.transform, false);
-        b.go.transform.localPosition = Vector3.zero;
-        b.mf = b.go.AddComponent<MeshFilter>();
-        b.mr = b.go.AddComponent<MeshRenderer>();
-        b.mr.sharedMaterial = material;
-        b.mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-        b.mr.receiveShadows = false;
-        b.mesh = new Mesh { name = "Water", indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
-        b.mesh.MarkDynamic();
-        b.mf.sharedMesh = b.mesh;
-        b.targetLevel = b.displayLevel = HeightAt(b, seed);
-        b.go.SetActive(false);
-        bodies.Add(b);
-        return b;
+        var body = new WaterBody { seed = seed };
+        SetBounds(body, seed, radius);
+        body.go = new GameObject("WaterBody");
+        body.go.transform.SetParent(_terrain.transform, false);
+        body.go.transform.localPosition = Vector3.zero;
+        body.mf = body.go.AddComponent<MeshFilter>();
+        body.mr = body.go.AddComponent<MeshRenderer>();
+        body.mr.sharedMaterial = _material;
+        body.mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        body.mr.receiveShadows = false;
+        body.mesh = new Mesh { name = "Water", indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
+        body.mesh.MarkDynamic();
+        body.mf.sharedMesh = body.mesh;
+        body.targetLevel = body.displayLevel = HeightAt(body, seed);
+        body.go.SetActive(false);
+        _bodies.Add(body);
+
+        return body;
     }
 
-    void SetBounds(WaterBody b, Vector2Int seed, int radius)
+    private void SetBounds(WaterBody body, Vector2Int seed, int radius)
     {
-        int maxR = Mathf.CeilToInt(maxBodyRadiusMeters / Mathf.Min(stepX, stepZ));
-        radius = Mathf.Clamp(radius, 4, maxR);
-        int x0 = Mathf.Max(0, seed.x - radius), x1 = Mathf.Min(res - 1, seed.x + radius);
-        int z0 = Mathf.Max(0, seed.y - radius), z1 = Mathf.Min(res - 1, seed.y + radius);
-        SetBoundsRect(b, new RectInt(x0, z0, x1 - x0 + 1, z1 - z0 + 1));
+        int maxRadius = Mathf.CeilToInt(maxBodyRadiusMeters / Mathf.Min(_stepX, _stepZ));
+        radius = Mathf.Clamp(radius, 4, maxRadius);
+        int xMin = Mathf.Max(0, seed.x - radius);
+        int xMax = Mathf.Min(_resolution - 1, seed.x + radius);
+        int zMin = Mathf.Max(0, seed.y - radius);
+        int zMax = Mathf.Min(_resolution - 1, seed.y + radius);
+        SetBoundsRect(body, new RectInt(xMin, zMin, xMax - xMin + 1, zMax - zMin + 1));
     }
 
-    void SetBoundsRect(WaterBody b, RectInt rect)
+    private void SetBoundsRect(WaterBody body, RectInt rect)
     {
-        int maxW = Mathf.CeilToInt(maxBodyRadiusMeters / Mathf.Min(stepX, stepZ)) * 2 + 1;
-        int x0 = Mathf.Max(0, rect.x);
-        int z0 = Mathf.Max(0, rect.y);
-        int x1 = Mathf.Min(res - 1, rect.xMax - 1);
-        int z1 = Mathf.Min(res - 1, rect.yMax - 1);
-        if (x1 - x0 + 1 > maxW)
+        int maxWidth = Mathf.CeilToInt(maxBodyRadiusMeters / Mathf.Min(_stepX, _stepZ)) * 2 + 1;
+        int xMin = Mathf.Max(0, rect.x);
+        int zMin = Mathf.Max(0, rect.y);
+        int xMax = Mathf.Min(_resolution - 1, rect.xMax - 1);
+        int zMax = Mathf.Min(_resolution - 1, rect.yMax - 1);
+
+        if (xMax - xMin + 1 > maxWidth)
         {
-            x0 = Mathf.Clamp(b.seed.x - maxW / 2, 0, Mathf.Max(0, res - maxW));
-            x1 = Mathf.Min(res - 1, x0 + maxW - 1);
+            xMin = Mathf.Clamp(body.seed.x - maxWidth / 2, 0, Mathf.Max(0, _resolution - maxWidth));
+            xMax = Mathf.Min(_resolution - 1, xMin + maxWidth - 1);
         }
-        if (z1 - z0 + 1 > maxW)
+
+        if (zMax - zMin + 1 > maxWidth)
         {
-            z0 = Mathf.Clamp(b.seed.y - maxW / 2, 0, Mathf.Max(0, res - maxW));
-            z1 = Mathf.Min(res - 1, z0 + maxW - 1);
+            zMin = Mathf.Clamp(body.seed.y - maxWidth / 2, 0, Mathf.Max(0, _resolution - maxWidth));
+            zMax = Mathf.Min(_resolution - 1, zMin + maxWidth - 1);
         }
-        b.bounds = new RectInt(x0, z0, x1 - x0 + 1, z1 - z0 + 1);
-        b.W = b.bounds.width; b.H = b.bounds.height;
-        int n = b.W * b.H;
-        b.heights = new float[n]; b.visit = new byte[n];
-        b.wet = new byte[n]; b.meshWet = new byte[n]; b.queue = new int[n];
-        b.hasWet = false; b.wetList.Clear();
-        b.spillDirty = true;
-        CacheHeights(b);
+
+        body.bounds = new RectInt(xMin, zMin, xMax - xMin + 1, zMax - zMin + 1);
+        body.W = body.bounds.width;
+        body.H = body.bounds.height;
+        int nodeCount = body.W * body.H;
+        body.heights = new float[nodeCount];
+        body.visit = new byte[nodeCount];
+        body.wet = new byte[nodeCount];
+        body.meshWet = new byte[nodeCount];
+        body.queue = new int[nodeCount];
+        body.hasWet = false;
+        body.wetList.Clear();
+        body.spillDirty = true;
+        CacheHeights(body);
     }
 
-    void CacheHeights(WaterBody b)
+    private void CacheHeights(WaterBody body)
     {
-        float[,] h = data.GetHeights(b.bounds.x, b.bounds.y, b.W, b.H);
-        float sy = data.size.y, oy = tPos.y;
-        for (int z = 0; z < b.H; z++)
-            for (int x = 0; x < b.W; x++)
-                b.heights[z * b.W + x] = h[z, x] * sy + oy;
+        float[,] heights = _terrainData.GetHeights(body.bounds.x, body.bounds.y, body.W, body.H);
+        float sizeY = _terrainData.size.y;
+        float offsetY = _terrainPosition.y;
+
+        for (int z = 0; z < body.H; z++)
+        {
+            for (int x = 0; x < body.W; x++)
+            {
+                body.heights[z * body.W + x] = heights[z, x] * sizeY + offsetY;
+            }
+        }
     }
 
-    void RefreshHeights(WaterBody b, RectInt r)
+    private void RefreshHeights(WaterBody body, RectInt changedBounds)
     {
-        int x0 = Mathf.Max(b.bounds.x, r.x), x1 = Mathf.Min(b.bounds.xMax, r.xMax);
-        int z0 = Mathf.Max(b.bounds.y, r.y), z1 = Mathf.Min(b.bounds.yMax, r.yMax);
-        if (x1 <= x0 || z1 <= z0) return;
-        float[,] h = data.GetHeights(x0, z0, x1 - x0, z1 - z0);
-        float sy = data.size.y, oy = tPos.y;
-        for (int z = z0; z < z1; z++)
-            for (int x = x0; x < x1; x++)
-                b.heights[(z - b.bounds.y) * b.W + (x - b.bounds.x)] = h[z - z0, x - x0] * sy + oy;
+        int xMin = Mathf.Max(body.bounds.x, changedBounds.x);
+        int xMax = Mathf.Min(body.bounds.xMax, changedBounds.xMax);
+        int zMin = Mathf.Max(body.bounds.y, changedBounds.y);
+        int zMax = Mathf.Min(body.bounds.yMax, changedBounds.yMax);
+
+        if (xMax <= xMin || zMax <= zMin) return;
+
+        float[,] heights = _terrainData.GetHeights(xMin, zMin, xMax - xMin, zMax - zMin);
+        float sizeY = _terrainData.size.y;
+        float offsetY = _terrainPosition.y;
+
+        for (int z = zMin; z < zMax; z++)
+        {
+            for (int x = xMin; x < xMax; x++)
+            {
+                body.heights[(z - body.bounds.y) * body.W + (x - body.bounds.x)] =
+                    heights[z - zMin, x - xMin] * sizeY + offsetY;
+            }
+        }
     }
 
-    float HeightAt(WaterBody b, Vector2Int g) => b.heights[b.LocalIndex(g)];
+    private float HeightAt(WaterBody body, Vector2Int node) => body.heights[body.LocalIndex(node)];
 
-    bool CanGrow(WaterBody b)
+    private bool CanGrow(WaterBody body)
     {
-        int maxR = Mathf.CeilToInt(maxBodyRadiusMeters / Mathf.Min(stepX, stepZ));
-        if (Mathf.Max(b.bounds.width, b.bounds.height) / 2 >= maxR) return false;
-        if (b.bounds.x == 0 && b.bounds.y == 0 && b.bounds.xMax == res && b.bounds.yMax == res) return false;
+        int maxRadius = Mathf.CeilToInt(maxBodyRadiusMeters / Mathf.Min(_stepX, _stepZ));
+
+        if (Mathf.Max(body.bounds.width, body.bounds.height) / 2 >= maxRadius) return false;
+
+        if (body.bounds.x == 0 && body.bounds.y == 0 &&
+            body.bounds.xMax == _resolution && body.bounds.yMax == _resolution)
+        {
+            return false;
+        }
+
         return true;
     }
 
-    void Grow(WaterBody b) => SetBounds(b, b.seed, Mathf.Max(b.bounds.width, b.bounds.height));
+    private void Grow(WaterBody body) => SetBounds(body, body.seed, Mathf.Max(body.bounds.width, body.bounds.height));
 
-    void RemoveBody(WaterBody b)
+    private void RemoveBody(WaterBody body)
     {
-        bodies.Remove(b);
-        if (lastTouched == b) lastTouched = null;
-        if (b.mesh) Destroy(b.mesh);
-        if (b.go) Destroy(b.go);
+        _bodies.Remove(body);
+
+        if (_lastTouched == body) _lastTouched = null;
+        if (body.mesh) Destroy(body.mesh);
+        if (body.go) Destroy(body.go);
     }
 
-    void DestroyAllBodies()
+    private void DestroyAllBodies()
     {
-        for (int i = bodies.Count - 1; i >= 0; i--) RemoveBody(bodies[i]);
-        lastTouched = null;
-    }
-
-    static bool SnapshotsEqual(WaterSnapshot a, WaterSnapshot b)
-    {
-        if (a == null || b == null) return a == b;
-        if (a.seeds.Count != b.seeds.Count) return false;
-        for (int i = 0; i < a.seeds.Count; i++)
+        for (int i = _bodies.Count - 1; i >= 0; i--)
         {
-            bool found = false;
-            for (int j = 0; j < b.seeds.Count; j++)
-                if (b.seeds[j] == a.seeds[i] && Mathf.Abs(b.volumes[j] - a.volumes[i]) < 1e-3f)
-                { found = true; break; }
-            if (!found) return false;
+            RemoveBody(_bodies[i]);
         }
+
+        _lastTouched = null;
+    }
+
+    private static bool SnapshotsEqual(WaterSnapshot first, WaterSnapshot second)
+    {
+        if (first == null || second == null) return first == second;
+        if (first.seeds.Count != second.seeds.Count) return false;
+
+        for (int i = 0; i < first.seeds.Count; i++)
+        {
+            bool isFound = false;
+
+            for (int j = 0; j < second.seeds.Count; j++)
+            {
+                if (second.seeds[j] == first.seeds[i] && Mathf.Abs(second.volumes[j] - first.volumes[i]) < 1e-3f)
+                {
+                    isFound = true;
+                    break;
+                }
+            }
+
+            if (!isFound) return false;
+        }
+
         return true;
     }
 }
