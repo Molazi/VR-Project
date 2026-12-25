@@ -3,36 +3,38 @@ using UnityEngine;
 
 public class PlacementAction : IUndoableAction
 {
-    private readonly GameObject prefab;
-    private readonly Action<GameObject> setup;
-    private GameObject instance;
-    private readonly Vector3 position;
-    private readonly Quaternion rotation;
-    private readonly Vector3 scale;
+    private readonly GameObject _prefab;
+    private readonly Action<GameObject> _setup;
+    private GameObject _instance;
+    private readonly Vector3 _position;
+    private readonly Quaternion _rotation;
+    private readonly Vector3 _scale;
 
     public PlacementAction(GameObject prefab, GameObject instance, Action<GameObject> setup = null)
     {
-        this.prefab = prefab;
-        this.instance = instance;
-        this.setup = setup;
-        position = instance.transform.position;
-        rotation = instance.transform.rotation;
-        scale = instance.transform.localScale;
+        _prefab = prefab;
+        _instance = instance;
+        _setup = setup;
+        _position = instance.transform.position;
+        _rotation = instance.transform.rotation;
+        _scale = instance.transform.localScale;
     }
 
     public void Undo()
     {
-        if (instance == null) return;
-        UnityEngine.Object.Destroy(instance);
-        instance = null;
+        if (_instance == null) return;
+        UnityEngine.Object.Destroy(_instance);
+        _instance = null;
     }
 
     public void Redo()
     {
-        if (prefab == null || instance != null) return;
-        instance = UnityEngine.Object.Instantiate(prefab, position, rotation);
-        instance.SetActive(true);
-        instance.transform.localScale = scale;
-        setup?.Invoke(instance);
+        if (_prefab == null || _instance != null) return;
+        _instance = UnityEngine.Object.Instantiate(_prefab, _position, _rotation);
+        _instance.SetActive(true);
+        _instance.transform.localScale = _scale;
+
+        // Объект создан заново, поэтому внешнюю настройку нужно повторить.
+        _setup?.Invoke(_instance);
     }
 }
