@@ -187,7 +187,7 @@ public class GameManager : MonoBehaviour
     [Header("Настройки луча")]
     public float rayDownAngle = 20f;
 
-    [Header("Внешний вид луча")]
+    [Header("Вид лазера")]
     public Color laserColor = Color.red;
     public Color digRingColor = new Color(1f, 0.45f, 0f);
     public Color raiseRingColor = new Color(0.15f, 1f, 0.3f);
@@ -297,7 +297,7 @@ public class GameManager : MonoBehaviour
     private Transform _cachedLeftMenuAnchor;
     private float _leftMenuSearchTime = -1f;
 
-    [Header("Подзказка кисти")]
+    [Header("Подсказка кисти")]
     public bool showBrushHint = true;
     public bool hideHintWhenMenuOpen = true;
     public float brushHintHeight = 0.15f;
@@ -338,6 +338,12 @@ public class GameManager : MonoBehaviour
 
     public bool autoPaintByHeight = false;
 
+    // Ширина перехода между высотными зонами и скорость автопокраски за один проход
+    private const float HeightBlendMeters = 5f;
+    private const float AutoPaintBlend = 0.5f;
+
+    private bool _isAutoPaintWarningShown;
+
     [Header("Вскопанная земля")]
     public bool exposeSoilOnDeform = true;
 
@@ -353,7 +359,18 @@ public class GameManager : MonoBehaviour
     [Range(0.05f, 1f)]
     public float soilBlend = 0.45f;
 
-    private float DeformWorkRadius => exposeSoilOnDeform ? brushSize * soilHaloMultiplier : brushSize;
+    [Tooltip("Как часто пересчитывается почва и автопокраска под кистью, с. Копание идёт чаще, на частоте Action Interval.")]
+    [Range(0.03f, 0.5f)]
+    [SerializeField]
+    private float _soilUpdateInterval = 0.15f;
+
+    private bool _isSurfacePending;
+    private Vector3 _pendingSurfacePosition;
+    private float _pendingSurfaceSign;
+    private int _pendingSurfaceSteps;
+    private float _lastSurfaceTime = -1f;
+
+    private float SoilWorkRadius => brushSize * soilHaloMultiplier;
 
     private Vector3 PlacementScale() => placementScaleIsMultiplier
         ? Vector3.Scale(placementPrefab.transform.localScale, placementScale)
@@ -531,6 +548,8 @@ public class GameManager : MonoBehaviour
 
     private void ResetTerrainToOriginal()
     {
+        _isSurfacePending = false;
+        _pendingSurfaceSteps = 0;
         _waterSystem?.ClearAllImmediate();
         _particles?.ClearAll();
 
@@ -696,6 +715,7 @@ public class GameManager : MonoBehaviour
         bool isGripJustPressed = activateAction.action != null && activateAction.action.WasPressedThisFrame();
         UpdateLaser(isGripPressed);
         HandleBrushButtons();
+        bool didDeformStep = false;
 
         if (!_isUiActive)
         {
@@ -733,7 +753,20 @@ public class GameManager : MonoBehaviour
                     if (_activeTerrainAction == null) _activeTerrainAction = new TerrainAction(_waterSystem);
 
                     ExecuteAction(controller);
+                    didDeformStep = true;
                 }
+            }
+        }
+
+        // Почва и автопокраска считаются отдельно от копания и по возможности в другой кадр:
+        // иначе две синхронизации террейна попадают на один кадр и дают пик в VR.
+        if (_isSurfacePending)
+        {
+            float waited = Time.time - _lastSurfaceTime;
+
+            if ((!didDeformStep && waited >= _soilUpdateInterval) || waited >= _soilUpdateInterval * 2f)
+            {
+                FlushPendingSurface();
             }
         }
 
@@ -1308,7 +1341,8 @@ public class GameManager : MonoBehaviour
 
     private void ApplyDeformTool(Vector3 worldPos, float signedStrength)
     {
-        _activeTerrainAction.Record(targetTerrain, worldPos, DeformWorkRadius, () => DeformTerrain(worldPos, signedStrength));
+        // Записываем только радиус копания: ореол почвы попадёт в снимок своего прохода.
+        _activeTerrainAction.Record(targetTerrain, worldPos, brushSize, () => DeformTerrain(worldPos, signedStrength));
 
         if (_particles != null) _particles.EmitDeform(worldPos, LayerColor(DominantLayer(worldPos)));
     }
@@ -1318,16 +1352,16 @@ public class GameManager : MonoBehaviour
         TerrainDeformer.Deform(targetTerrain, worldPos, signedStrength, brushSize,
             minTerrainHeight, maxTerrainHeight, smoothingStrength);
 
-        if (exposeSoilOnDeform)
+        if (exposeSoilOnDeform || autoPaintByHeight)
         {
-            ApplyDeformSoil(worldPos, signedStrength);
-        }
-        else if (autoPaintByHeight)
-        {
-            _waterSystem?.NotifyTerrainChanged(AutoPaintByHeight(worldPos));
+            // Почва и автопокраска копятся в отложенный проход — он заметно дороже копания.
+            _isSurfacePending = true;
+            _pendingSurfacePosition = worldPos;
+            _pendingSurfaceSign = signedStrength;
+            _pendingSurfaceSteps++;
         }
 
-        _waterSystem?.NotifyTerrainChanged(GetHeightmapRect(worldPos, DeformWorkRadius));
+        _waterSystem?.NotifyTerrainChanged(GetHeightmapRect(worldPos, brushSize));
         _terrainVersion++;
     }
 
@@ -1370,36 +1404,36 @@ public class GameManager : MonoBehaviour
         {
             case ToolMode.Dig:
             case ToolMode.Raise:
-            {
-                float sign = currentMode == ToolMode.Dig ? -1f : 1f;
-                float metersPerSecond = (strength / 0.05f) * maxDeformMetersPerSecond;
-                float delta = sign * metersPerSecond * _terrainStepSeconds / targetTerrain.terrainData.size.y;
-                ApplyDeformTool(worldPos, delta);
-                break;
-            }
-            case ToolMode.Paint:
-            {
-                Vector3 paintPos = worldPos;
-                _activeTerrainAction.Record(targetTerrain, paintPos, brushSize, () =>
                 {
-                    TerrainData terrainData = targetTerrain.terrainData;
-                    RectInt bounds = GetAlphaBoundsForPaint(paintPos, brushSize);
-                    float[,,] oldAlphas = terrainData.GetAlphamaps(bounds.x, bounds.y, bounds.width, bounds.height);
-                    TerrainDeformer.PaintTexture(targetTerrain, paintPos, brushSize, paintStrength, paintLayer);
-                    float[,,] newAlphas = terrainData.GetAlphamaps(bounds.x, bounds.y, bounds.width, bounds.height);
-                    RectInt heightBounds = TerrainMaterialShaper.ApplyMaterialShape(
-                        targetTerrain, bounds, oldAlphas, newAlphas, _materialLibrary.profiles,
-                        reliefIntensity, weightSharpness, paintShapeBlend);
+                    float sign = currentMode == ToolMode.Dig ? -1f : 1f;
+                    float metersPerSecond = (strength / 0.05f) * maxDeformMetersPerSecond;
+                    float delta = sign * metersPerSecond * _terrainStepSeconds / targetTerrain.terrainData.size.y;
+                    ApplyDeformTool(worldPos, delta);
+                    break;
+                }
+            case ToolMode.Paint:
+                {
+                    Vector3 paintPos = worldPos;
+                    _activeTerrainAction.Record(targetTerrain, paintPos, brushSize, () =>
+                    {
+                        TerrainData terrainData = targetTerrain.terrainData;
+                        RectInt bounds = GetAlphaBoundsForPaint(paintPos, brushSize);
+                        float[,,] oldAlphas = terrainData.GetAlphamaps(bounds.x, bounds.y, bounds.width, bounds.height);
+                        float[,,] newAlphas = (float[,,])oldAlphas.Clone();
+                        TerrainDeformer.PaintTexture(targetTerrain, paintPos, brushSize, paintStrength, paintLayer, newAlphas);
+                        RectInt heightBounds = TerrainMaterialShaper.ApplyMaterialShape(
+                            targetTerrain, bounds, oldAlphas, newAlphas, _materialLibrary.profiles,
+                            reliefIntensity, weightSharpness, paintShapeBlend);
 
-                    if (heightBounds.width > 0 && heightBounds.height > 0) _waterSystem?.NotifyTerrainChanged(heightBounds);
+                        if (heightBounds.width > 0 && heightBounds.height > 0) _waterSystem?.NotifyTerrainChanged(heightBounds);
 
-                    _terrainVersion++;
-                });
+                        _terrainVersion++;
+                    });
 
-                if (_particles != null) _particles.EmitPaint(paintPos, LayerColor(paintLayer));
+                    if (_particles != null) _particles.EmitPaint(paintPos, LayerColor(paintLayer));
 
-                break;
-            }
+                    break;
+                }
             case ToolMode.Placement:
                 PlaceObject(worldPos);
                 break;
@@ -2162,30 +2196,76 @@ public class GameManager : MonoBehaviour
 
     private void RemoveLastWater() => _waterSystem.RemoveLast();
 
-    private RectInt AutoPaintByHeight(Vector3 worldPos)
+    // Автопокраска по высоте. Высоты берутся из сетки heightmap (альфа-границы переводятся),
+    // кисть даёт круглое затухание, слои вне высотной тройки сохраняются.
+    private RectInt AutoPaintByHeight(Vector3 worldPos, float blend, float shapeBlend)
     {
         if (!targetTerrain) return default;
         TerrainData terrainData = targetTerrain.terrainData;
+        int layers = terrainData.alphamapLayers;
+        int alphamapWidth = terrainData.alphamapWidth;
+        int alphamapHeight = terrainData.alphamapHeight;
+        int heightmapResolution = terrainData.heightmapResolution;
+
+        if (alphamapWidth < 2 || alphamapHeight < 2 || heightmapResolution < 2) return default;
+
+        if (grassLayerIndex < 0 || grassLayerIndex >= layers ||
+            soilLayerIndex < 0 || soilLayerIndex >= layers ||
+            rockLayerIndex < 0 || rockLayerIndex >= layers ||
+            grassLayerIndex == soilLayerIndex || grassLayerIndex == rockLayerIndex ||
+            soilLayerIndex == rockLayerIndex)
+        {
+            if (!_isAutoPaintWarningShown)
+            {
+                _isAutoPaintWarningShown = true;
+                Debug.LogWarning("Авто-текстура по высоте: индексы травы, земли и камня должны быть разными и существовать в террейне.");
+            }
+
+            return default;
+        }
+
         RectInt bounds = GetAlphaBoundsForPaint(worldPos, brushSize);
-        int xMin = bounds.x;
-        int yMin = bounds.y;
-        int width = bounds.width;
-        int height = bounds.height;
 
-        if (width <= 0 || height <= 0) return default;
+        if (bounds.width <= 0 || bounds.height <= 0) return default;
 
-        float[,,] oldAlphas = terrainData.GetAlphamaps(xMin, yMin, width, height);
-        float[,,] alphas = terrainData.GetAlphamaps(xMin, yMin, width, height);
-        float[,] heights = terrainData.GetHeights(xMin, yMin, width, height);
+        // Альфа-область переводим в индексы heightmap: сетки могут не совпадать.
+        float scaleX = (float)(heightmapResolution - 1) / (alphamapWidth - 1);
+        float scaleZ = (float)(heightmapResolution - 1) / (alphamapHeight - 1);
+        int heightXMin = Mathf.Clamp(Mathf.FloorToInt(bounds.xMin * scaleX), 0, heightmapResolution - 1);
+        int heightXMax = Mathf.Clamp(Mathf.CeilToInt((bounds.xMax - 1) * scaleX), 0, heightmapResolution - 1);
+        int heightZMin = Mathf.Clamp(Mathf.FloorToInt(bounds.yMin * scaleZ), 0, heightmapResolution - 1);
+        int heightZMax = Mathf.Clamp(Mathf.CeilToInt((bounds.yMax - 1) * scaleZ), 0, heightmapResolution - 1);
+        float[,] heights = terrainData.GetHeights(heightXMin, heightZMin,
+            heightXMax - heightXMin + 1, heightZMax - heightZMin + 1);
+        float[,,] oldAlphas = terrainData.GetAlphamaps(bounds.x, bounds.y, bounds.width, bounds.height);
+        float[,,] alphas = (float[,,])oldAlphas.Clone();
+        Vector3 localPos = worldPos - targetTerrain.transform.position;
+        int centerX = Mathf.RoundToInt(localPos.x / terrainData.size.x * (alphamapWidth - 1));
+        int centerY = Mathf.RoundToInt(localPos.z / terrainData.size.z * (alphamapHeight - 1));
+        int radius = Mathf.Clamp(Mathf.CeilToInt(brushSize / terrainData.size.x * alphamapWidth), 1, Mathf.Max(1, alphamapWidth / 2));
+        float inverseRadius = 1f / radius;
         float rockRelative = rockHeight / terrainData.size.y;
         float soilRelative = soilHeight / terrainData.size.y;
-        float blendRange = 5f / terrainData.size.y;
+        float blendRange = Mathf.Max(1e-4f, HeightBlendMeters / terrainData.size.y);
+        float blendFactor = Mathf.Clamp01(blend);
+        bool isChanged = false;
 
-        for (int y = 0; y < height; y++)
+        for (int y = 0; y < bounds.height; y++)
         {
-            for (int x = 0; x < width; x++)
+            int alphaZ = bounds.y + y;
+            int offsetY = alphaZ - centerY;
+            float localHeightZ = alphaZ * scaleZ - heightZMin;
+
+            for (int x = 0; x < bounds.width; x++)
             {
-                float normalizedHeight = heights[y, x];
+                int alphaX = bounds.x + x;
+                int offsetX = alphaX - centerX;
+                float influence = Mathf.SmoothStep(0f, 1f,
+                    Mathf.Clamp01(1f - Mathf.Sqrt(offsetX * offsetX + offsetY * offsetY) * inverseRadius));
+
+                if (influence <= 0f) continue;
+
+                float normalizedHeight = SampleHeightBilinear(heights, alphaX * scaleX - heightXMin, localHeightZ);
                 float rockWeight = 0f;
                 float soilWeight = 0f;
                 float grassWeight = 0f;
@@ -2215,58 +2295,158 @@ public class GameManager : MonoBehaviour
                     grassWeight = 1f;
                 }
 
-                for (int layer = 0; layer < terrainData.alphamapLayers; layer++)
+                // Высотная тройка занимает только остаток от прочих слоёв — их не затираем.
+                float othersSum = 0f;
+
+                for (int layer = 0; layer < layers; layer++)
                 {
-                    if (layer == rockLayerIndex)
+                    if (layer != rockLayerIndex && layer != soilLayerIndex && layer != grassLayerIndex)
                     {
-                        alphas[y, x, layer] = rockWeight;
-                    }
-                    else if (layer == soilLayerIndex)
-                    {
-                        alphas[y, x, layer] = soilWeight;
-                    }
-                    else if (layer == grassLayerIndex)
-                    {
-                        alphas[y, x, layer] = grassWeight;
-                    }
-                    else
-                    {
-                        alphas[y, x, layer] = 0f;
+                        othersSum += alphas[y, x, layer];
                     }
                 }
+
+                float trioScale = Mathf.Max(0f, 1f - othersSum);
+                float weight = blendFactor * influence;
+                float currentRock = alphas[y, x, rockLayerIndex];
+                float currentSoil = alphas[y, x, soilLayerIndex];
+                float currentGrass = alphas[y, x, grassLayerIndex];
+                float newRock = Mathf.Lerp(currentRock, rockWeight * trioScale, weight);
+                float newSoil = Mathf.Lerp(currentSoil, soilWeight * trioScale, weight);
+                float newGrass = Mathf.Lerp(currentGrass, grassWeight * trioScale, weight);
+
+                if (Mathf.Abs(newRock - currentRock) < 1e-4f &&
+                    Mathf.Abs(newSoil - currentSoil) < 1e-4f &&
+                    Mathf.Abs(newGrass - currentGrass) < 1e-4f)
+                {
+                    continue;
+                }
+
+                alphas[y, x, rockLayerIndex] = newRock;
+                alphas[y, x, soilLayerIndex] = newSoil;
+                alphas[y, x, grassLayerIndex] = newGrass;
+                float sum = 0f;
+
+                for (int layer = 0; layer < layers; layer++)
+                {
+                    sum += alphas[y, x, layer];
+                }
+
+                if (sum > 1e-5f)
+                {
+                    for (int layer = 0; layer < layers; layer++)
+                    {
+                        alphas[y, x, layer] /= sum;
+                    }
+                }
+
+                isChanged = true;
             }
         }
 
-        terrainData.SetAlphamaps(xMin, yMin, alphas);
-        RectInt shaped = TerrainMaterialShaper.ApplyMaterialShape(targetTerrain,
-            new RectInt(xMin, yMin, width, height), oldAlphas, alphas, _materialLibrary.profiles,
-            reliefIntensity, weightSharpness, 1f);
+        if (!isChanged) return default;
 
-        return shaped.width > 0 ? shaped : GetHeightmapRect(worldPos, brushSize);
+        terrainData.SetAlphamaps(bounds.x, bounds.y, alphas);
+
+        // При нулевом рельефе шейпер только считает шум и ничего не меняет.
+        if (reliefIntensity <= 0.0001f || _materialLibrary == null || _materialLibrary.profiles == null) return default;
+
+        return TerrainMaterialShaper.ApplyMaterialShape(
+            targetTerrain, bounds, oldAlphas, alphas, _materialLibrary.profiles,
+            reliefIntensity, weightSharpness, shapeBlend);
     }
 
-    private void ApplyDeformSoil(Vector3 worldPos, float signedStrength)
+    private static float SampleHeightBilinear(float[,] heights, float localX, float localZ)
+    {
+        int width = heights.GetLength(1);
+        int height = heights.GetLength(0);
+        int xMin = Mathf.FloorToInt(localX);
+        int zMin = Mathf.FloorToInt(localZ);
+        int xMax = xMin + 1;
+        int zMax = zMin + 1;
+        float fractionX = localX - xMin;
+        float fractionZ = localZ - zMin;
+        xMin = Mathf.Clamp(xMin, 0, width - 1);
+        xMax = Mathf.Clamp(xMax, 0, width - 1);
+        zMin = Mathf.Clamp(zMin, 0, height - 1);
+        zMax = Mathf.Clamp(zMax, 0, height - 1);
+
+        return Mathf.Lerp(
+            Mathf.Lerp(heights[zMin, xMin], heights[zMin, xMax], fractionX),
+            Mathf.Lerp(heights[zMax, xMin], heights[zMax, xMax], fractionX),
+            fractionZ);
+    }
+
+    private void ApplyDeformSoil(Vector3 worldPos, float signedStrength, float blend, float shapeBlend)
     {
         if (!targetTerrain) return;
         TerrainData terrainData = targetTerrain.terrainData;
-        float radius = brushSize * soilHaloMultiplier;
+
+        if (soilLayerIndex < 0 || soilLayerIndex >= terrainData.alphamapLayers) return;
+
+        float radius = SoilWorkRadius;
         float amount = signedStrength < 0f ? digSoilAmount : raiseSoilAmount;
         RectInt bounds = GetAlphaBoundsForPaint(worldPos, radius);
 
         if (bounds.width <= 0 || bounds.height <= 0) return;
 
         float[,,] oldAlphas = terrainData.GetAlphamaps(bounds.x, bounds.y, bounds.width, bounds.height);
+        float[,,] newAlphas = (float[,,])oldAlphas.Clone();
         RectInt touched = TerrainDeformer.BlendLayerCapped(
-            targetTerrain, worldPos, radius, soilLayerIndex, amount, soilBlend);
+            targetTerrain, worldPos, radius, soilLayerIndex, amount, blend, newAlphas);
 
         if (touched.width <= 0 || touched.height <= 0) return;
 
-        float[,,] newAlphas = terrainData.GetAlphamaps(bounds.x, bounds.y, bounds.width, bounds.height);
+        // При нулевом рельефе шейпер только считает шум и ничего не меняет.
+        if (reliefIntensity <= 0.0001f || _materialLibrary == null || _materialLibrary.profiles == null) return;
+
         RectInt heightBounds = TerrainMaterialShaper.ApplyMaterialShape(
             targetTerrain, bounds, oldAlphas, newAlphas, _materialLibrary.profiles,
-            reliefIntensity, weightSharpness, paintShapeBlend);
+            reliefIntensity, weightSharpness, shapeBlend);
 
         if (heightBounds.width > 0 && heightBounds.height > 0) _waterSystem?.NotifyTerrainChanged(heightBounds);
+    }
+
+    // Поверхность обновляется реже копания, поэтому смешивание за один проход усиливается
+    // так, чтобы результат совпал с серией пропущенных шагов.
+    private void FlushPendingSurface()
+    {
+        if (!_isSurfacePending) return;
+        _isSurfacePending = false;
+        int steps = Mathf.Max(1, _pendingSurfaceSteps);
+        _pendingSurfaceSteps = 0;
+        _lastSurfaceTime = Time.time;
+
+        if (targetTerrain == null) return;
+        if (!exposeSoilOnDeform && !autoPaintByHeight) return;
+
+        Vector3 worldPos = _pendingSurfacePosition;
+        float signedStrength = _pendingSurfaceSign;
+        float blend = AccumulatedBlend(exposeSoilOnDeform ? soilBlend : AutoPaintBlend, steps);
+        float shapeBlend = AccumulatedBlend(paintShapeBlend, steps);
+        float radius = exposeSoilOnDeform ? SoilWorkRadius : brushSize;
+
+        if (_activeTerrainAction == null) _activeTerrainAction = new TerrainAction(_waterSystem);
+
+        _activeTerrainAction.Record(targetTerrain, worldPos, radius, () =>
+        {
+            if (exposeSoilOnDeform)
+            {
+                ApplyDeformSoil(worldPos, signedStrength, blend, shapeBlend);
+            }
+            else
+            {
+                RectInt changedBounds = AutoPaintByHeight(worldPos, blend, shapeBlend);
+
+                if (changedBounds.width > 0 && changedBounds.height > 0) _waterSystem?.NotifyTerrainChanged(changedBounds);
+            }
+        });
+        _terrainVersion++;
+    }
+
+    private static float AccumulatedBlend(float blend, int steps)
+    {
+        return Mathf.Clamp01(1f - Mathf.Pow(1f - Mathf.Clamp01(blend), steps));
     }
 
     private string GetLayerName(int index)
@@ -2284,6 +2464,8 @@ public class GameManager : MonoBehaviour
 
     private void CompleteActiveActions()
     {
+        // Последний штрих поверхности должен попасть в снимок до закрытия действия.
+        FlushPendingSurface();
         _waterSystem?.EndSession();
 
         if (_activeTerrainAction != null)
