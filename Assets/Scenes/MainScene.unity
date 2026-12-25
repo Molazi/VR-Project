@@ -1358,7 +1358,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: fa1bdc1f11988ce4ca2643597f889865, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::ParticlePool
-  particlesEnabled: 1
+  particlesEnabled: 0
   maxAlive: 120
   particleShader: {fileID: 4800000, guid: 674d2be279bc4064b944860e7bfabc33, type: 3}
   physics: 1
