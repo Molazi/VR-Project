@@ -1,15 +1,17 @@
 public class WaterAction : IUndoableAction
 {
-    readonly WaterSystem system;
-    readonly WaterSnapshot before, after;
+    private readonly WaterSystem _system;
+    private readonly WaterSnapshot _before;
+    private readonly WaterSnapshot _after;
 
     public WaterAction(WaterSystem system, WaterSnapshot before, WaterSnapshot after)
     {
-        this.system = system;
-        this.before = before;
-        this.after = after;
+        _system = system;
+        _before = before;
+        _after = after;
     }
 
-    public void Undo() => system.RestoreSnapshot(before);
-    public void Redo() => system.RestoreSnapshot(after);
+    public void Undo() => _system.RestoreSnapshot(_before);
+
+    public void Redo() => _system.RestoreSnapshot(_after);
 }
