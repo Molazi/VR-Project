@@ -5,61 +5,74 @@ using UnityEngine;
 // и переиспользуется. Без интерполяции — результат идентичен прямому вызову.
 public static class TerrainNoiseCache
 {
-    const int ChunkBits = 6;
-    const int ChunkSize = 1 << ChunkBits;
-    const int ChunkMask = ChunkSize - 1;
+    private const int ChunkBits = 6;
+    private const int ChunkSize = 1 << ChunkBits;
+    private const int ChunkMask = ChunkSize - 1;
 
     [Tooltip("Потолок числа чанков в памяти (2048 ≈ 32 МБ)")]
     public static int maxChunks = 2048;
 
-    static readonly Dictionary<long, float[]> chunks = new();
-    static TerrainData cachedData;
-    static int cachedRes;
-    static Vector3 cachedPos;
-    static float invStepX, invStepZ;
+    private static readonly Dictionary<long, float[]> _chunks = new();
+    private static TerrainData _cachedData;
+    private static int _cachedResolution;
+    private static Vector3 _cachedPosition;
+    private static float _inverseStepX;
+    private static float _inverseStepZ;
 
     public static void Clear()
     {
-        chunks.Clear();
-        cachedData = null;
+        _chunks.Clear();
+        _cachedData = null;
     }
 
-    static void EnsureTerrain(Terrain t)
+    private static void EnsureTerrain(Terrain terrain)
     {
-        TerrainData d = t.terrainData;
-        if (cachedData == d && cachedRes == d.heightmapResolution) return;
-        chunks.Clear();
-        cachedData = d;
-        cachedRes = d.heightmapResolution;
-        cachedPos = t.transform.position;
-        invStepX = (cachedRes - 1) / d.size.x;
-        invStepZ = (cachedRes - 1) / d.size.z;
+        TerrainData terrainData = terrain.terrainData;
+
+        if (_cachedData == terrainData && _cachedResolution == terrainData.heightmapResolution) return;
+
+        _chunks.Clear();
+        _cachedData = terrainData;
+        _cachedResolution = terrainData.heightmapResolution;
+        _cachedPosition = terrain.transform.position;
+        _inverseStepX = (_cachedResolution - 1) / terrainData.size.x;
+        _inverseStepZ = (_cachedResolution - 1) / terrainData.size.z;
     }
 
-    public static float Sample(Terrain terrain, float wx, float wz, TerrainMaterialProfile profile, int layer)
+    public static float Sample(Terrain terrain, float worldX, float worldZ,
+        TerrainMaterialProfile profile, int layer)
     {
         EnsureTerrain(terrain);
 
-        int hx = Mathf.RoundToInt((wx - cachedPos.x) * invStepX);
-        int hz = Mathf.RoundToInt((wz - cachedPos.z) * invStepZ);
-        int cx = hx >> ChunkBits, cz = hz >> ChunkBits;
-        long key = ((long)(cx & 0xFFFFF) << 40) ^ ((long)(cz & 0xFFFFF) << 20) ^ (uint)(layer & 0xFFFFF);
+        int heightX = Mathf.RoundToInt((worldX - _cachedPosition.x) * _inverseStepX);
+        int heightZ = Mathf.RoundToInt((worldZ - _cachedPosition.z) * _inverseStepZ);
+        int chunkX = heightX >> ChunkBits;
+        int chunkZ = heightZ >> ChunkBits;
+        long key = ((long)(chunkX & 0xFFFFF) << 40) ^ ((long)(chunkZ & 0xFFFFF) << 20) ^ (uint)(layer & 0xFFFFF);
 
-        if (!chunks.TryGetValue(key, out float[] arr))
+        if (!_chunks.TryGetValue(key, out float[] chunk))
         {
-            if (chunks.Count >= maxChunks) chunks.Clear();
-            arr = new float[ChunkSize * ChunkSize];
-            for (int i = 0; i < arr.Length; i++) arr[i] = float.NaN;
-            chunks[key] = arr;
+            if (_chunks.Count >= maxChunks) _chunks.Clear();
+
+            chunk = new float[ChunkSize * ChunkSize];
+
+            for (int i = 0; i < chunk.Length; i++)
+            {
+                chunk[i] = float.NaN;
+            }
+
+            _chunks[key] = chunk;
         }
 
-        int li = (hz & ChunkMask) * ChunkSize + (hx & ChunkMask);
-        float v = arr[li];
-        if (float.IsNaN(v))
+        int localIndex = (heightZ & ChunkMask) * ChunkSize + (heightX & ChunkMask);
+        float value = chunk[localIndex];
+
+        if (float.IsNaN(value))
         {
-            v = TerrainNoise.Sample(wx, wz, profile);
-            arr[li] = v;
+            value = TerrainNoise.Sample(worldX, worldZ, profile);
+            chunk[localIndex] = value;
         }
-        return v;
+
+        return value;
     }
 }
