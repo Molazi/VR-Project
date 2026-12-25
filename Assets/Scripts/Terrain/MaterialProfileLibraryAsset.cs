@@ -5,16 +5,17 @@ public class MaterialProfileLibraryAsset : ScriptableObject
 {
     public MaterialProfileLibrary library = new MaterialProfileLibrary();
 
-    void OnEnable()
+    private void OnEnable()
     {
         // Если библиотека пуста или первый элемент пустой (без имени) — заполняем дефолтными 4 профилями
-        if (library == null || library.profiles == null || library.profiles.Count == 0 || string.IsNullOrEmpty(library.profiles[0].name))
+        if (library == null || library.profiles == null || library.profiles.Count == 0 ||
+            string.IsNullOrEmpty(library.profiles[0].name))
         {
             ResetToDefault();
         }
     }
 
-    [ContextMenu("Reset to Default")]
+    [ContextMenu("Сбросить к стандартным")]
     public void ResetToDefault()
     {
         library = MaterialProfileLibrary.CreateDefault();
