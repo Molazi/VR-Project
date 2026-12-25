@@ -5,24 +5,41 @@ public class ParticlePool : MonoBehaviour
 {
     [Header("Общие")]
     public bool particlesEnabled = true;
-    [Range(16, 1023)] public int maxAlive = 240;
+
+    [Range(16, 1023)]
+    public int maxAlive = 240;
+
     public Shader particleShader;
 
     [Header("Физика")]
     public bool physics = true;
     public bool groundCollision = true;
     public float gravity = -9.81f;
-    [Range(0f, 1f)] public float bounce = 0.35f;
-    [Range(0f, 1f)] public float groundFriction = 0.55f;
-    [Range(0f, 3f)] public float airDrag = 0.2f;
+
+    [Range(0f, 1f)]
+    public float bounce = 0.35f;
+
+    [Range(0f, 1f)]
+    public float groundFriction = 0.55f;
+
+    [Range(0f, 3f)]
+    public float airDrag = 0.2f;
+
     public float sleepSpeed = 0.3f;
 
     [Header("Вид")]
     [Tooltip("Общий множитель размера всех частиц")]
-    [Range(0.25f, 4f)] public float sizeMultiplier = 1f;
-    [Range(0f, 1f)] public float sizeJitter = 0.35f;
-    [Range(0f, 1f)] public float lifeJitter = 0.25f;
-    [Range(0.05f, 1f)] public float shrinkAtEnd = 0.3f;
+    [Range(0.25f, 4f)]
+    public float sizeMultiplier = 1f;
+
+    [Range(0f, 1f)]
+    public float sizeJitter = 0.35f;
+
+    [Range(0f, 1f)]
+    public float lifeJitter = 0.25f;
+
+    [Range(0.05f, 1f)]
+    public float shrinkAtEnd = 0.3f;
 
     [Header("Копание / насыпь")]
     public int deformCount = 5;
@@ -43,294 +60,340 @@ public class ParticlePool : MonoBehaviour
     public float waterSpeed = 1.6f;
     public Color waterColor = new Color(0.45f, 0.65f, 0.85f);
 
-    struct P
+    private struct ParticleData
     {
-        public Vector3 pos, vel;
-        public float size, life, maxLife;
+        public Vector3 position;
+        public Vector3 velocity;
+        public float size;
+        public float life;
+        public float maxLife;
         public Color color;
-        public bool alive, resting;
+        public bool isAlive;
+        public bool isResting;
     }
 
-    Terrain terrain;
-    Mesh quad;
-    Material mat;
-    MaterialPropertyBlock mpb;
-    P[] pool;
-    Matrix4x4[] matrices;
-    Vector4[] colors;
-    int cursor;
-    int aliveCount;
+    private Terrain _terrain;
+    private Mesh _quad;
+    private Material _material;
+    private MaterialPropertyBlock _propertyBlock;
+    private ParticleData[] _pool;
+    private Matrix4x4[] _matrices;
+    private Vector4[] _colors;
+    private int _cursor;
+    private int _aliveCount;
 
-    public int AliveCount => aliveCount;
+    public int AliveCount => _aliveCount;
 
-    // ================= Инициализация =================
+    // --- Инициализация ---
 
-    public void Initialize(Terrain t)
+    public void Initialize(Terrain terrain)
     {
-        terrain = t;
+        _terrain = terrain;
         BuildQuad();
         BuildMaterial();
         Allocate(maxAlive);
-        mpb = new MaterialPropertyBlock();
+        _propertyBlock = new MaterialPropertyBlock();
     }
 
-    void OnDestroy()
+    private void OnDestroy()
     {
-        if (quad) Destroy(quad);
-        if (mat) Destroy(mat);
+        if (_quad) Destroy(_quad);
+        if (_material) Destroy(_material);
     }
 
-    void BuildQuad()
+    private void BuildQuad()
     {
-        if (quad) return;
-        quad = new Mesh { name = "ParticleQuad" };
-        quad.vertices = new[]
+        if (_quad) return;
+        _quad = new Mesh { name = "ParticleQuad" };
+        _quad.vertices = new[]
         {
             new Vector3(-0.5f, -0.5f, 0f),
-            new Vector3( 0.5f, -0.5f, 0f),
-            new Vector3( 0.5f,  0.5f, 0f),
-            new Vector3(-0.5f,  0.5f, 0f)
+            new Vector3(0.5f, -0.5f, 0f),
+            new Vector3(0.5f, 0.5f, 0f),
+            new Vector3(-0.5f, 0.5f, 0f)
         };
-        quad.uv = new[]
+        _quad.uv = new[]
         {
-            new Vector2(0f, 0f), new Vector2(1f, 0f),
-            new Vector2(1f, 1f), new Vector2(0f, 1f)
+            new Vector2(0f, 0f),
+            new Vector2(1f, 0f),
+            new Vector2(1f, 1f),
+            new Vector2(0f, 1f)
         };
-        quad.triangles = new[] { 0, 2, 1, 0, 3, 2 };
-        quad.RecalculateBounds();
+        _quad.triangles = new[] { 0, 2, 1, 0, 3, 2 };
+        _quad.RecalculateBounds();
     }
 
-    void BuildMaterial()
+    private void BuildMaterial()
     {
-        if (mat) return;
-        Shader s = particleShader != null ? particleShader : Shader.Find("Custom/VRParticle");
-        if (s == null)
+        if (_material) return;
+        Shader shader = particleShader != null ? particleShader : Shader.Find("Custom/VRParticle");
+
+        if (shader == null)
         {
             Debug.LogError("ParticlePool: не найден шейдер Custom/VRParticle. Назначь Particle Shader в инспекторе.");
             enabled = false;
+
             return;
         }
-        mat = new Material(s);
-        mat.enableInstancing = true;
+
+        _material = new Material(shader);
+        _material.enableInstancing = true;
     }
 
-    void Allocate(int n)
+    private void Allocate(int count)
     {
-        n = Mathf.Clamp(n, 16, 1023);
-        pool = new P[n];
-        matrices = new Matrix4x4[n];
-        colors = new Vector4[n];
-        cursor = 0;
-        aliveCount = 0;
+        count = Mathf.Clamp(count, 16, 1023);
+        _pool = new ParticleData[count];
+        _matrices = new Matrix4x4[count];
+        _colors = new Vector4[count];
+        _cursor = 0;
+        _aliveCount = 0;
     }
 
-    // ================= Эмиссия =================
+    // --- Эмиссия ---
 
-    public void EmitDeform(Vector3 pos, Color color)
+    public void EmitDeform(Vector3 position, Color color)
     {
-        Emit(pos, deformCount, color, deformSize, deformLife, deformSpeed, 0.7f);
+        Emit(position, deformCount, color, deformSize, deformLife, deformSpeed, 0.7f);
     }
 
-    public void EmitPaint(Vector3 pos, Color color)
+    public void EmitPaint(Vector3 position, Color color)
     {
-        Emit(pos, paintCount, color, paintSize, paintLife, paintSpeed, 0.5f);
+        Emit(position, paintCount, color, paintSize, paintLife, paintSpeed, 0.5f);
     }
 
-    public void EmitWater(Vector3 pos)
+    public void EmitWater(Vector3 position)
     {
-        Emit(pos, waterCount, waterColor, waterSize, waterLife, waterSpeed, 0.9f);
+        Emit(position, waterCount, waterColor, waterSize, waterLife, waterSpeed, 0.9f);
     }
 
     public void Emit(Vector3 origin, int count, Color color, float size,
-                     float life, float speed, float upBias)
+        float life, float speed, float upBias)
     {
-        if (!particlesEnabled || count <= 0 || pool == null) return;
-
+        if (!particlesEnabled || count <= 0 || _pool == null) return;
         size *= sizeMultiplier;
 
         for (int i = 0; i < count; i++)
         {
-            int idx = cursor;
-            cursor = (cursor + 1) % pool.Length;
-
-            P p = pool[idx];
-            p.alive = true;
-            p.resting = false;
-            p.pos = origin + Random.insideUnitSphere * (size * 0.8f);
-
-            Vector3 dir = Random.onUnitSphere;
-            dir.y = Mathf.Abs(dir.y) * upBias + 0.25f;
-            p.vel = dir.normalized * (speed * Random.Range(0.6f, 1.35f));
-
-            p.size = size * Random.Range(1f - sizeJitter, 1f + sizeJitter);
-            p.maxLife = Mathf.Max(0.05f, life * Random.Range(1f - lifeJitter, 1f + lifeJitter));
-            p.life = p.maxLife;
-            p.color = color;
-
-            pool[idx] = p;
+            int index = _cursor;
+            _cursor = (_cursor + 1) % _pool.Length;
+            ParticleData particle = _pool[index];
+            particle.isAlive = true;
+            particle.isResting = false;
+            particle.position = origin + Random.insideUnitSphere * (size * 0.8f);
+            Vector3 direction = Random.onUnitSphere;
+            direction.y = Mathf.Abs(direction.y) * upBias + 0.25f;
+            particle.velocity = direction.normalized * (speed * Random.Range(0.6f, 1.35f));
+            particle.size = size * Random.Range(1f - sizeJitter, 1f + sizeJitter);
+            particle.maxLife = Mathf.Max(0.05f, life * Random.Range(1f - lifeJitter, 1f + lifeJitter));
+            particle.life = particle.maxLife;
+            particle.color = color;
+            _pool[index] = particle;
         }
     }
 
     public void ClearAll()
     {
-        if (pool == null) return;
-        for (int i = 0; i < pool.Length; i++) pool[i].alive = false;
-        aliveCount = 0;
+        if (_pool == null) return;
+
+        for (int i = 0; i < _pool.Length; i++)
+        {
+            _pool[i].isAlive = false;
+        }
+
+        _aliveCount = 0;
     }
 
-    // ================= Симуляция и отрисовка =================
+    // --- Симуляция и отрисовка ---
 
-    void Update()
+    private void Update()
     {
-        if (pool == null || mat == null) return;
-        if (pool.Length != Mathf.Clamp(maxAlive, 16, 1023)) Allocate(maxAlive);
+        if (_pool == null || _material == null) return;
+
+        if (_pool.Length != Mathf.Clamp(maxAlive, 16, 1023)) Allocate(maxAlive);
 
         if (!particlesEnabled)
         {
-            if (aliveCount > 0) ClearAll();
+            if (_aliveCount > 0) ClearAll();
+
             return;
         }
 
-        float dt = Time.deltaTime;
-        float g = gravity * dt;
-        float dragK = Mathf.Max(0f, 1f - airDrag * dt);
-        float terrainY = terrain != null ? terrain.transform.position.y : 0f;
-        bool useGround = physics && groundCollision && terrain != null;
+        float deltaTime = Time.deltaTime;
+        float gravityStep = gravity * deltaTime;
+        float dragFactor = Mathf.Max(0f, 1f - airDrag * deltaTime);
+        float terrainY = _terrain != null ? _terrain.transform.position.y : 0f;
+        bool isGroundCollisionActive = physics && groundCollision && _terrain != null;
+        _aliveCount = 0;
 
-        aliveCount = 0;
-
-        for (int i = 0; i < pool.Length; i++)
+        for (int i = 0; i < _pool.Length; i++)
         {
-            P p = pool[i];
-            if (!p.alive) continue;
+            ParticleData particle = _pool[i];
 
-            p.life -= dt;
-            if (p.life <= 0f) { p.alive = false; pool[i] = p; continue; }
+            if (!particle.isAlive) continue;
 
-            if (!p.resting)
+            particle.life -= deltaTime;
+
+            if (particle.life <= 0f)
+            {
+                particle.isAlive = false;
+                _pool[i] = particle;
+                continue;
+            }
+
+            if (!particle.isResting)
             {
                 if (physics)
                 {
-                    p.vel.y += g;
-                    p.vel *= dragK;
+                    particle.velocity.y += gravityStep;
+                    particle.velocity *= dragFactor;
                 }
-                p.pos += p.vel * dt;
 
-                if (useGround)
+                particle.position += particle.velocity * deltaTime;
+
+                if (isGroundCollisionActive)
                 {
-                    float gy = terrain.SampleHeight(p.pos) + terrainY;
-                    float r = p.size * 0.5f;
-                    if (p.pos.y <= gy + r)
+                    float groundY = _terrain.SampleHeight(particle.position) + terrainY;
+                    float radius = particle.size * 0.5f;
+
+                    if (particle.position.y <= groundY + radius)
                     {
-                        p.pos.y = gy + r;
-                        if (bounce > 0f && Mathf.Abs(p.vel.y) > sleepSpeed)
+                        particle.position.y = groundY + radius;
+
+                        if (bounce > 0f && Mathf.Abs(particle.velocity.y) > sleepSpeed)
                         {
-                            p.vel.y = -p.vel.y * bounce;
-                            p.vel.x *= 1f - groundFriction;
-                            p.vel.z *= 1f - groundFriction;
+                            particle.velocity.y = -particle.velocity.y * bounce;
+                            particle.velocity.x *= 1f - groundFriction;
+                            particle.velocity.z *= 1f - groundFriction;
                         }
                         else
                         {
-                            p.vel = Vector3.zero;
-                            p.resting = true;
+                            particle.velocity = Vector3.zero;
+                            particle.isResting = true;
                         }
                     }
                 }
             }
 
-            float t = p.life / p.maxLife;
-            float s = t < shrinkAtEnd
-                ? p.size * Mathf.SmoothStep(0f, 1f, t / shrinkAtEnd)
-                : p.size;
-
-            matrices[aliveCount] = Matrix4x4.TRS(p.pos, Quaternion.identity, Vector3.one * s);
-            colors[aliveCount] = p.color;
-            aliveCount++;
-
-            pool[i] = p;
+            float lifeRatio = particle.life / particle.maxLife;
+            float scale = lifeRatio < shrinkAtEnd
+                ? particle.size * Mathf.SmoothStep(0f, 1f, lifeRatio / shrinkAtEnd)
+                : particle.size;
+            _matrices[_aliveCount] = Matrix4x4.TRS(particle.position, Quaternion.identity, Vector3.one * scale);
+            _colors[_aliveCount] = particle.color;
+            _aliveCount++;
+            _pool[i] = particle;
         }
 
-        if (aliveCount == 0) return;
+        if (_aliveCount == 0) return;
 
-        mpb.SetVectorArray("_Color", colors);
+        _propertyBlock.SetVectorArray("_Color", _colors);
         Graphics.DrawMeshInstanced(
-            quad, 0, mat, matrices, aliveCount, mpb,
+            _quad, 0, _material, _matrices, _aliveCount, _propertyBlock,
             ShadowCastingMode.Off, false, gameObject.layer, null,
             LightProbeUsage.Off);
     }
 
-    // ================= Утилиты =================
+    // --- Утилиты ---
 
     // Средний цвет текстуры. Работает и с нечитаемыми (non-readable) текстурами.
-    public static Color AverageTextureColor(Texture tex, Color fallback)
+    public static Color AverageTextureColor(Texture texture, Color fallback)
     {
-        if (tex == null) return fallback;
-
-        RenderTexture rt = RenderTexture.GetTemporary(
+        if (texture == null) return fallback;
+        RenderTexture renderTexture = RenderTexture.GetTemporary(
             16, 16, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
-        RenderTexture prev = RenderTexture.active;
-        Texture2D tmp = new Texture2D(16, 16, TextureFormat.RGBA32, false);
+        RenderTexture previousActive = RenderTexture.active;
+        Texture2D temporary = new Texture2D(16, 16, TextureFormat.RGBA32, false);
+        Graphics.Blit(texture, renderTexture);
+        RenderTexture.active = renderTexture;
+        temporary.ReadPixels(new Rect(0, 0, 16, 16), 0, 0);
+        RenderTexture.active = previousActive;
+        RenderTexture.ReleaseTemporary(renderTexture);
+        Color32[] pixels = temporary.GetPixels32();
+        Object.Destroy(temporary);
+        long redSum = 0;
+        long greenSum = 0;
+        long blueSum = 0;
+        int count = 0;
 
-        Graphics.Blit(tex, rt);
-        RenderTexture.active = rt;
-        tmp.ReadPixels(new Rect(0, 0, 16, 16), 0, 0);
-        RenderTexture.active = prev;
-        RenderTexture.ReleaseTemporary(rt);
-
-        Color32[] px = tmp.GetPixels32();
-        Object.Destroy(tmp);
-
-        long r = 0, g = 0, b = 0;
-        int n = 0;
-        for (int i = 0; i < px.Length; i++)
+        for (int i = 0; i < pixels.Length; i++)
         {
-            if (px[i].a < 8) continue;
-            r += px[i].r; g += px[i].g; b += px[i].b; n++;
-        }
-        if (n == 0) return fallback;
+            if (pixels[i].a < 8) continue;
 
-        Color c = new Color(r / (255f * n), g / (255f * n), b / (255f * n), 1f);
-        return QualitySettings.activeColorSpace == ColorSpace.Linear ? c.linear : c;
+            redSum += pixels[i].r;
+            greenSum += pixels[i].g;
+            blueSum += pixels[i].b;
+            count++;
+        }
+
+        if (count == 0) return fallback;
+
+        Color color = new Color(redSum / (255f * count), greenSum / (255f * count), blueSum / (255f * count), 1f);
+
+        return QualitySettings.activeColorSpace == ColorSpace.Linear ? color.linear : color;
     }
 
-    // ================= Пресеты =================
+    // --- Пресеты ---
 
     [ContextMenu("Пресет: основной")]
-    void PresetMid()
+    private void PresetMid()
     {
         particlesEnabled = true;
         maxAlive = 240;
-
-        physics = true; groundCollision = true;
-        gravity = -9.81f; bounce = 0.35f; groundFriction = 0.55f; airDrag = 0.2f;
+        physics = true;
+        groundCollision = true;
+        gravity = -9.81f;
+        bounce = 0.35f;
+        groundFriction = 0.55f;
+        airDrag = 0.2f;
         sleepSpeed = 0.3f;
-
         sizeMultiplier = 1f;
-        sizeJitter = 0.35f; lifeJitter = 0.25f; shrinkAtEnd = 0.3f;
-
-        deformCount = 5; deformSize = 0.11f; deformLife = 1.1f; deformSpeed = 1.8f;
-        paintCount = 6; paintSize = 0.085f; paintLife = 0.9f; paintSpeed = 1.4f;
-        waterCount = 4; waterSize = 0.10f; waterLife = 0.8f; waterSpeed = 1.6f;
+        sizeJitter = 0.35f;
+        lifeJitter = 0.25f;
+        shrinkAtEnd = 0.3f;
+        deformCount = 5;
+        deformSize = 0.11f;
+        deformLife = 1.1f;
+        deformSpeed = 1.8f;
+        paintCount = 6;
+        paintSize = 0.085f;
+        paintLife = 0.9f;
+        paintSpeed = 1.4f;
+        waterCount = 4;
+        waterSize = 0.10f;
+        waterLife = 0.8f;
+        waterSpeed = 1.6f;
     }
 
     [ContextMenu("Пресет: максимум качества")]
-    void PresetHigh()
+    private void PresetHigh()
     {
         PresetMid();
         maxAlive = 600;
-        deformCount = 10; paintCount = 12; waterCount = 8;
-        deformLife = 1.5f; paintLife = 1.2f;
-        deformSize = 0.14f; paintSize = 0.10f; waterSize = 0.12f;
+        deformCount = 10;
+        paintCount = 12;
+        waterCount = 8;
+        deformLife = 1.5f;
+        paintLife = 1.2f;
+        deformSize = 0.14f;
+        paintSize = 0.10f;
+        waterSize = 0.12f;
     }
 
     [ContextMenu("Пресет: слабый ПК")]
-    void PresetLow()
+    private void PresetLow()
     {
         PresetMid();
         maxAlive = 120;
-        deformCount = 3; paintCount = 3; waterCount = 2;
-        deformLife = 0.8f; paintLife = 0.7f; waterLife = 0.6f;
-        deformSize = 0.10f; paintSize = 0.08f; waterSize = 0.09f;
+        deformCount = 3;
+        paintCount = 3;
+        waterCount = 2;
+        deformLife = 0.8f;
+        paintLife = 0.7f;
+        waterLife = 0.6f;
+        deformSize = 0.10f;
+        paintSize = 0.08f;
+        waterSize = 0.09f;
         groundCollision = false;
     }
 }
