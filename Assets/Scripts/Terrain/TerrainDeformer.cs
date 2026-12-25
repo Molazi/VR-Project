@@ -4,9 +4,13 @@ public static class TerrainDeformer
 {
     private static float[,] _smoothScratch;
 
+    // SetHeightsDelayLOD пишет высоты без немедленной перестройки LOD — её делает один SyncHeightmap.
+    // Связка SetHeights + SyncHeightmap делала эту работу дважды.
+    // syncHeightmap: false позволяет вызывающему коду объединить несколько правок в одну синхронизацию.
     public static void Deform(
         Terrain terrain, Vector3 worldPos, float strength, float brushSize,
-        float minTerrainHeight, float maxTerrainHeight, float smoothingStrength)
+        float minTerrainHeight, float maxTerrainHeight, float smoothingStrength,
+        bool syncHeightmap = true)
     {
         if (terrain == null) return;
         TerrainData terrainData = terrain.terrainData;
@@ -123,17 +127,24 @@ public static class TerrainDeformer
             }
         }
 
-        terrainData.SetHeights(xMin, yMin, heights);
-        terrainData.SyncHeightmap();
+        terrainData.SetHeightsDelayLOD(xMin, yMin, heights);
+
+        if (syncHeightmap)
+        {
+            terrainData.SyncHeightmap();
+        }
     }
 
     /// <summary>
     /// Не понижает уже существующую долю и не накапливает сверх потолка.
     /// Возвращает затронутый rect альфамап (для шейпера) или default.
+    /// Если передан alphamaps, он читается и правится на месте — вызывающий код
+    /// экономит одно нативное чтение и получает результат прямо в этом массиве.
+    /// Массив обязан соответствовать области, которую строит этот метод по worldPos и radiusMeters.
     /// </summary>
     public static RectInt BlendLayerCapped(
         Terrain terrain, Vector3 worldPos, float radiusMeters,
-        int layerIndex, float maxWeight, float blend)
+        int layerIndex, float maxWeight, float blend, float[,,] alphamaps = null)
     {
         if (terrain == null) return default;
         TerrainData terrainData = terrain.terrainData;
@@ -160,7 +171,14 @@ public static class TerrainDeformer
         int layers = terrainData.alphamapLayers;
         float radiusSquared = (float)radius * radius;
         float inverseRadius = 1f / radius;
-        float[,,] alphamaps = terrainData.GetAlphamaps(xMin, yMin, boundsWidth, boundsHeight);
+
+        // Чужой или несовпавший по размеру массив не используем — читаем сами.
+        if (alphamaps == null || alphamaps.GetLength(0) != boundsHeight ||
+            alphamaps.GetLength(1) != boundsWidth || alphamaps.GetLength(2) != layers)
+        {
+            alphamaps = terrainData.GetAlphamaps(xMin, yMin, boundsWidth, boundsHeight);
+        }
+
         bool isChanged = false;
 
         for (int y = 0; y < boundsHeight; y++)
@@ -221,8 +239,14 @@ public static class TerrainDeformer
         return new RectInt(xMin, yMin, boundsWidth, boundsHeight);
     }
 
+    /// <summary>
+    /// Если передан alphamaps, он читается и правится на месте — вызывающий код
+    /// экономит одно нативное чтение и получает результат прямо в этом массиве.
+    /// Массив обязан соответствовать области, которую строит этот метод по worldPos и brushSize.
+    /// </summary>
     public static void PaintTexture(
-        Terrain terrain, Vector3 worldPos, float brushSize, float strength, int layerIndex)
+        Terrain terrain, Vector3 worldPos, float brushSize, float strength, int layerIndex,
+        float[,,] alphamaps = null)
     {
         if (terrain == null) return;
         TerrainData terrainData = terrain.terrainData;
@@ -250,7 +274,12 @@ public static class TerrainDeformer
         int layers = terrainData.alphamapLayers;
         float inverseRadius = 1f / radius;
         float inverseOthers = 1f / (layers - 1);
-        float[,,] alphamaps = terrainData.GetAlphamaps(xMin, yMin, boundsWidth, boundsHeight);
+
+        if (alphamaps == null || alphamaps.GetLength(0) != boundsHeight ||
+            alphamaps.GetLength(1) != boundsWidth || alphamaps.GetLength(2) != layers)
+        {
+            alphamaps = terrainData.GetAlphamaps(xMin, yMin, boundsWidth, boundsHeight);
+        }
 
         for (int y = 0; y < boundsHeight; y++)
         {
