@@ -2,47 +2,45 @@ using System.Collections.Generic;
 
 public interface IUndoableAction
 {
-    void Undo();
-    void Redo();
+    public void Undo();
+    public void Redo();
 }
 
 public class ActionHistory
 {
-    private readonly Stack<IUndoableAction> undoStack = new();
-    private readonly Stack<IUndoableAction> redoStack = new();
+    private readonly Stack<IUndoableAction> _undoStack = new();
+    private readonly Stack<IUndoableAction> _redoStack = new();
 
-    public bool CanUndo => undoStack.Count > 0;
-    public bool CanRedo => redoStack.Count > 0;
+    public bool CanUndo => _undoStack.Count > 0;
+    public bool CanRedo => _redoStack.Count > 0;
 
     public void Add(IUndoableAction action)
     {
-        undoStack.Push(action);
-        redoStack.Clear();
+        _undoStack.Push(action);
+
+        // Новое действие делает ранее отменённые действия недоступными для повтора.
+        _redoStack.Clear();
     }
 
     public void Undo()
     {
-        if (!CanUndo)
-            return;
-
-        IUndoableAction action = undoStack.Pop();
+        if (!CanUndo) return;
+        IUndoableAction action = _undoStack.Pop();
         action.Undo();
-        redoStack.Push(action);
+        _redoStack.Push(action);
     }
 
     public void Redo()
     {
-        if (!CanRedo)
-            return;
-
-        IUndoableAction action = redoStack.Pop();
+        if (!CanRedo) return;
+        IUndoableAction action = _redoStack.Pop();
         action.Redo();
-        undoStack.Push(action);
+        _undoStack.Push(action);
     }
 
     public void Clear()
     {
-        undoStack.Clear();
-        redoStack.Clear();
+        _undoStack.Clear();
+        _redoStack.Clear();
     }
 }
